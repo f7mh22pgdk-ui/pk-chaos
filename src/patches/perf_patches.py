@@ -80,3 +80,16 @@ R('''    if (saveData.gfx === "2d") use3D = false;''', '''    // (2D 모드 제�
 
 R("""        Scene3D.render(t);""", """        gl3dApplySize();
         Scene3D.render(t);""")
+# 🌗 화면 전환이 완전히 검게 덮이지 않게 (시작할 때 검은 깜빡임 제거): 살짝만 어두워지고 더 빨리
+R("""        fade.a = Math.min(1, fade.a + dt / 0.22);""", """        fade.a = Math.min(1, fade.a + dt / 0.16);""")
+R("""        fade.a = Math.max(0, fade.a - dt / 0.3);""", """        fade.a = Math.max(0, fade.a - dt / 0.22);""")
+R("""      ctx.fillStyle = `rgba(5,8,25,${fade.a})`;""", """      ctx.fillStyle = `rgba(5,8,25,${fade.a * 0.5})`;   // 최대 50%만 어둡게""")
+# 🩹 해설 자막이 투명도를 바꿔놓고 안 되돌려서, 경기 시작 순간 화면 전환 어둡게 효과가 사라졌다 나타나며 깜빡이던 문제
+R("""      const shown = caster.text;
+      ctx.globalAlpha = Math.min(1, (now - caster.t0) / 0.15) * (ctx.globalAlpha ?? 1);
+      const fade = Math.min(1, (caster.until + 0.4 - now) / 0.4);
+      ctx.save();
+      ctx.globalAlpha = fade;""", """      const shown = caster.text;
+      const fade = Math.min(1, (caster.until + 0.4 - now) / 0.4) * Math.max(0, Math.min(1, (now - caster.t0) / 0.15));
+      ctx.save();
+      ctx.globalAlpha = fade;""")
