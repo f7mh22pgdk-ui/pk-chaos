@@ -1,0 +1,3141 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>철벽 키퍼 : PK CHAOS</title>
+  <style>
+    body {
+      margin: 0;
+      background: #0a0a14;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+    }
+    body { overflow: hidden; }
+    canvas {
+      width: min(100vw, calc(100vh * 16 / 9));          /* 창 크기에 맞춰 16:9로 꽉 차게 */
+      height: auto;
+      image-rendering: pixelated;
+      border-radius: 6px;
+      box-shadow: 0 10px 40px rgba(0,0,0,0.6);
+    }
+    #fs {
+      position: fixed; right: 12px; top: 12px; z-index: 2;
+      background: rgba(10,14,36,0.7); color: #fff; border: 1px solid rgba(200,215,255,0.4);
+      border-radius: 8px; padding: 6px 10px; font: bold 13px sans-serif; cursor: pointer; opacity: 0.55;
+    }
+    #fs:hover { opacity: 1; }
+  </style>
+</head>
+<body>
+  <canvas id="game" width="960" height="540"></canvas>
+  <button id="fs" tabindex="-1">⛶ 전체화면</button>
+
+  <script>
+    // =============================================
+    //  ⚙️ 기본 설정 (여기 숫자/색을 바꿔보면서 놀아봐!)
+    // =============================================
+    const P1 = { name: "P1", color: "#d63a2f", number: 7 };  // 빨강 7번
+    const P2 = { name: "P2", color: "#2e6fd8", number: 1 };  // 파랑 1번
+    let kickerTeam = P1, keeperTeam = P2;                    // 지금 키커/키퍼 팀 (교대하면 바뀜)
+
+    // 게임 화면은 작은 도화지(320x180)에 그린 다음 3배로 키워서
+    // 도트(픽셀) 느낌을 내는 방식이야.
+    const W = 320, H = 180, SCALE = 3;
+
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+    ctx.imageSmoothingEnabled = false;
+
+    const buf = document.createElement("canvas"); // 작은 도화지
+    buf.width = W;
+    buf.height = H;
+    let b = buf.getContext("2d");                     // 지금 그리는 붓 (배경 캐시 만들 때 잠깐 바뀜)
+
+    // =============================================
+    //  🖌️ 그리기 도구
+    // =============================================
+    function rect(x, y, w, h, color) {
+      b.fillStyle = color;
+      b.fillRect(Math.round(x), Math.round(y), w, h);
+    }
+
+    // 픽셀 동그라미
+    function disc(cx, cy, r, color) {
+      cx = Math.round(cx); cy = Math.round(cy);
+      for (let y = -r; y <= r; y++) {
+        const w = Math.floor(Math.sqrt(r * r - y * y));
+        rect(cx - w, cy + y, w * 2 + 1, 1, color);
+      }
+    }
+
+    // 픽셀 직선
+    function line(x1, y1, x2, y2, color) {
+      const steps = Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1));
+      for (let i = 0; i <= steps; i++) {
+        rect(x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps, 1, 1, color);
+      }
+    }
+
+    // 관중 한 명
+    function fan(x, y, i, t) {
+      const mood = now < crowdMood.until ? crowdMood.kind : "idle";
+      let cheer = Math.sin(t * 5 + i * 1.7) > 0.4;     // 평소엔 가끔 환호
+      let dy = cheer ? -2 : 0;
+      if (mood === "cheer") { cheer = true; dy = -Math.round(Math.abs(Math.sin(t * 12 + i)) * 4); } // 골! 다 같이 방방
+      if (mood === "ooh") { cheer = false; dy = 0; }
+      const shirt = shirts[i % shirts.length];
+      rect(x - 3, y + 3 + dy, 7, 6, shirt);          // 몸
+      disc(x, y + dy, 3, skins[i % skins.length]);   // 머리
+      rect(x - 3, y - 3 + dy, 7, 2, "#2a1a10");      // 머리카락
+      if (cheer) {                                   // 팔 들기
+        rect(x - 5, y - 4 + dy, 2, 6, skins[i % skins.length]);
+        rect(x + 4, y - 4 + dy, 2, 6, skins[i % skins.length]);
+      } else if (mood === "ooh") {                   // 아깝다~ 머리 감싸기
+        rect(x - 4, y - 3, 2, 4, skins[i % skins.length]);
+        rect(x + 3, y - 3, 2, 4, skins[i % skins.length]);
+      }
+    }
+
+    // =============================================
+    //  🌃 배경 (경기장)
+    // =============================================
+    //  성능 꿀팁: 안 움직이는 건 처음에 한 번만 그려서 "사진"처럼 저장(캐시)해두고 매 프레임 붙여넣기만 함
+    //  레이어 순서: 하늘 → 별·구름 → 먼 배경(도시·나무·조명탑·관중석 벽) → 관중 → 지붕·깃발 → 울타리 → 전광판 → 잔디 → 골대
+    const makeLayer = () => { const c = document.createElement("canvas"); c.width = W; c.height = H; return c; };
+    function paintLayer(layer, fn) {                     // 임시로 붓(b)을 레이어로 바꿔서 그림
+      const prev = b;
+      b = layer.getContext("2d");
+      fn();
+      b = prev;
+      return layer;
+    }
+    const lerpColor = (c1, c2, k) => {
+      const p = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+      const [a, z] = [p(c1), p(c2)];
+      return "#" + a.map((v, i) => Math.round(v + (z[i] - v) * k).toString(16).padStart(2, "0")).join("");
+    };
+    // 고정 난수 (매번 같은 모양이 나오게)
+    let seed = 7;
+    const srand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+
+    // ---------- 1) 하늘 + 달 ----------
+    const skyLayer = paintLayer(makeLayer(), () => {
+      for (let y = 0; y < 125; y++) {                      // 한 줄씩 부드러운 그라데이션
+        const k = y / 124;
+        rect(0, y, W, 1, k < 0.6 ? lerpColor("#060a1f", "#111a45", k / 0.6) : lerpColor("#111a45", "#1f2d63", (k - 0.6) / 0.4));
+      }
+      // 달 + 은은한 빛
+      for (const [r, a] of [[20, 0.04], [14, 0.07], [10, 0.1]]) { b.globalAlpha = a; disc(238, 22, r, "#fff6d8"); }
+      b.globalAlpha = 1;
+      disc(238, 22, 7, "#f3eed2");
+      disc(240, 20, 6, "#fbf8e8");
+      rect(235, 21, 2, 2, "#d9d2b4"); rect(240, 25, 2, 1, "#d9d2b4"); rect(238, 18, 1, 1, "#e3dcc0");
+    });
+
+    // ---------- 2) 먼 배경: 도시 실루엣 · 나무 · 조명탑 · 관중석 벽 ----------
+    const farLayer = paintLayer(makeLayer(), () => {
+      seed = 11;
+      // 도시 실루엣 + 창문 불빛
+      let x = 0;
+      while (x < W) {
+        const w = 8 + Math.floor(srand() * 14), h = 10 + Math.floor(srand() * 22);
+        const top = 97 - h;
+        rect(x, top, w, h, srand() < 0.5 ? "#0c1230" : "#101741");
+        if (srand() < 0.3) rect(x + Math.floor(w / 2), top - 4, 1, 4, "#0c1230");      // 안테나
+        for (let wy = top + 2; wy < 95; wy += 3) for (let wx = x + 1; wx < x + w - 1; wx += 2) {
+          if (srand() < 0.22) rect(wx, wy, 1, 1, srand() < 0.7 ? "rgba(255,210,122,0.55)" : "rgba(160,200,255,0.45)");
+        }
+        x += w + Math.floor(srand() * 3);
+      }
+      // 나무 (3단 명암)
+      const tree = (tx, ty, r, trunkH) => {
+        rect(tx - 1, ty + r - 4, 4, trunkH, "#3a2418");
+        disc(tx, ty, r, "#173f22");
+        disc(tx - 2, ty - 2, r - 3, "#1f5a2a");
+        disc(tx - 4, ty - 5, Math.max(2, r - 9), "#2c7136");
+      };
+      tree(24, 80, 17, 22); tree(44, 92, 12, 12); tree(8, 92, 10, 10); tree(314, 78, 14, 24);
+      // 조명탑 (격자 철골)
+      const fx = 296;
+      rect(fx - 1, 22, 4, 95, "#3a3e4a");
+      for (let y = 26; y < 116; y += 8) { line(fx - 1, y, fx + 2, y + 4, "#555b6a"); line(fx + 2, y + 4, fx - 1, y + 8, "#555b6a"); }
+      rect(fx - 10, 11, 23, 12, "#6b7180");
+      rect(fx - 10, 11, 23, 1, "#9aa0ad");
+      // 관중석 벽 + 계단
+      rect(222, 47, 94, 50, "#24180f");
+      for (let y = 60; y < 97; y += 13) rect(222, y, 94, 2, "#3a2716");
+    });
+
+    // ---------- 3) 울타리 (투명 레이어, 관중 앞) ----------
+    const fenceLayer = paintLayer(makeLayer(), () => {
+      rect(0, 97, W, 1, "#6a7586");
+      for (let x = 0; x < W; x += 4) { line(x, 98, x + 7, 111, "rgba(150,160,180,0.28)"); line(x + 7, 98, x, 111, "rgba(150,160,180,0.18)"); }
+      for (let x = 0; x < W; x += 30) { rect(x, 96, 2, 16, "#5a6475"); rect(x, 96, 1, 16, "#8a94a6"); }
+    });
+
+    // ---------- 4) 잔디 + 라인 + 조명 반사 ----------
+    const grassLayer = paintLayer(makeLayer(), () => {
+      seed = 23;
+      for (let y = 123; y < H; y++) {                      // 잔디 줄무늬 (멀수록 좁게 = 원근감)
+        const band = Math.floor(Math.pow((y - 123) / 57, 0.8) * 7);
+        const base = band % 2 ? "#3c8a37" : "#46993f";
+        rect(0, y, W, 1, lerpColor(base, "#2a6a2a", Math.pow((y - 123) / 57, 2) * 0.35));
+      }
+      for (let i = 0; i < 900; i++) {                      // 잔디 결 (작은 점)
+        const gx = Math.floor(srand() * W), gy = 124 + Math.floor(srand() * 56);
+        rect(gx, gy, 1, 1, srand() < 0.5 ? "rgba(0,40,0,0.18)" : "rgba(180,255,160,0.10)");
+      }
+      // 조명 반사 (가운데가 밝음)
+      const g = b.createRadialGradient(170, 138, 5, 170, 138, 150);
+      g.addColorStop(0, "rgba(255,250,210,0.16)");
+      g.addColorStop(1, "rgba(255,250,210,0)");
+      b.fillStyle = g;
+      b.fillRect(0, 123, W, 57);
+      // 골대 그림자 (조명이 오른쪽 위에서 비춤)
+      b.globalAlpha = 0.22;
+      for (let i = 0; i < 6; i++) rect(70 - i * 2 - 6, 124 + i, 180, 1, "#0b2a0b");
+      b.globalAlpha = 1;
+      // 라인 (살짝 번진 흰색)
+      const L = "#eef8ee";
+      rect(0, 124, W, 1, L);
+      line(60, 124, 44, 140, L); line(260, 124, 276, 140, L); rect(44, 140, 233, 1, L);  // 골 에어리어
+      line(20, 124, -12, 180, L); line(300, 124, 332, 180, L);                           // 페널티 박스 (화면 밖으로 이어짐)
+      disc(160, 153, 1, L);
+      b.globalAlpha = 0.25;                                // 라인 번짐
+      rect(0, 125, W, 1, L); rect(44, 141, 233, 1, L);
+      b.globalAlpha = 1;
+      // 아래쪽 가장자리 어둡게 (비네팅)
+      const v = b.createLinearGradient(0, 150, 0, 180);
+      v.addColorStop(0, "rgba(0,0,0,0)"); v.addColorStop(1, "rgba(0,10,0,0.35)");
+      b.fillStyle = v; b.fillRect(0, 150, W, 30);
+    });
+
+    // 별 위치 (처음 한 번만 정함)
+    const stars = [];
+    for (let i = 0; i < 55; i++) {
+      stars.push({ x: Math.random() * W, y: Math.random() * 70, s: Math.random() * 6, big: Math.random() < 0.12 });
+    }
+    // 구름 (천천히 흘러감)
+    const clouds = [{ x: 40, y: 30, w: 46, sp: 1.6 }, { x: 150, y: 14, w: 60, sp: 1.0 }, { x: 260, y: 44, w: 38, sp: 2.2 }];
+
+    const skins = ["#f1c27d", "#e0ac69", "#c68642", "#8d5524", "#ffdbac"];
+    const shirts = ["#d63a2f", "#2e6fd8", "#f4f4f4", "#e8c547", "#3fa34d", "#9b59b6"];
+
+    function drawSky(t) {
+      b.drawImage(skyLayer, 0, 0);
+      for (const s of stars) {                             // 반짝이는 별 (몇 개는 십자 반짝)
+        const tw = Math.sin(t * 2 + s.s);
+        if (tw < -0.3) continue;
+        rect(s.x, s.y, 1, 1, "#cfd8ff");
+        if (s.big && tw > 0.7) { b.globalAlpha = 0.5; rect(s.x - 1, s.y, 3, 1, "#cfd8ff"); rect(s.x, s.y - 1, 1, 3, "#cfd8ff"); b.globalAlpha = 1; }
+      }
+      for (const c of clouds) {                            // 구름
+        const cx = ((c.x + t * c.sp) % (W + c.w * 2)) - c.w;
+        b.globalAlpha = 0.13;
+        rect(cx, c.y, c.w, 4, "#8fa3d9");
+        rect(cx + 6, c.y - 3, c.w - 16, 3, "#8fa3d9");
+        rect(cx + 14, c.y - 5, c.w - 30, 2, "#8fa3d9");
+        b.globalAlpha = 1;
+      }
+      b.drawImage(farLayer, 0, 0);
+    }
+
+    function drawTrees() { /* 먼 배경 레이어(farLayer)에 포함됨 */ }
+
+    function floodlight(x) {
+      // 전구 (살짝 일렁이는 빛)
+      const flick = 0.85 + Math.sin(now * 23) * 0.05;
+      for (const [r, a] of [[26, 0.06], [16, 0.1], [9, 0.16]]) { b.globalAlpha = a * flick; disc(x + 1, 17, r, "#fff7c0"); }
+      b.globalAlpha = 1;
+      for (let i = 0; i < 4; i++) for (let j = 0; j < 2; j++) rect(x - 7 + i * 5, 13 + j * 5, 3, 3, "#fffbe0");
+    }
+
+    // 조명 빛줄기 (경기장 공기 속 빛)
+    function drawLightBeams() {
+      b.save();
+      b.globalCompositeOperation = "lighter";
+      const beam = (x0, y0, xa, xb, yEnd, a) => {
+        const g = b.createLinearGradient(x0, y0, (xa + xb) / 2, yEnd);
+        g.addColorStop(0, `rgba(255,244,200,${a})`);
+        g.addColorStop(1, "rgba(255,244,200,0)");
+        b.fillStyle = g;
+        b.beginPath(); b.moveTo(x0 - 4, y0); b.lineTo(x0 + 4, y0); b.lineTo(xb, yEnd); b.lineTo(xa, yEnd); b.closePath(); b.fill();
+      };
+      beam(297, 18, 80, 230, 170, 0.09);
+      beam(-10, 0, 20, 150, 170, 0.05);                    // 화면 밖 왼쪽 조명탑
+      b.restore();
+    }
+
+    function drawStand(t) {
+      let i = 0;
+      for (let row = 0; row < 3; row++) {
+        for (let x = 230; x < 312; x += 9) {
+          fan(x + (row % 2) * 4, 56 + row * 13, i++, t);
+        }
+      }
+      // 지붕 (명암) + 기둥
+      rect(220, 41, 96, 6, "#7a4e2a");
+      rect(220, 41, 96, 1, "#a06a3a");
+      rect(220, 46, 96, 1, "#4a2e18");
+      for (const px of [224, 254, 284, 312]) { rect(px, 47, 3, 50, "#6b4423"); rect(px, 47, 1, 50, "#8a5a30"); }
+      // 지붕 위 깃발 (펄럭)
+      [[228, P1.color], [266, "#e8c547"], [304, P2.color]].forEach(([fx, col], k) => {
+        rect(fx, 28, 1, 13, "#c9ced8");
+        for (let c = 0; c < 9; c++) {
+          const wy = Math.round(Math.sin(t * 6 + c * 0.7 + k) * 1.2);
+          rect(fx + 1 + c, 29 + wy, 1, 5, c % 3 === 2 ? lerpColor(col, "#000000", 0.25) : col);
+        }
+      });
+      // 응원 현수막
+      [[232, P1.color, "P1"], [262, "#1c2340", "OLE"], [288, P2.color, "P2"]].forEach(([bx, col, txt]) => {
+        const w = txt.length * 6 + 5;
+        rect(bx, 88, w, 9, col);
+        rect(bx, 88, w, 1, "rgba(255,255,255,0.35)");
+        ptext(txt, bx + 3, 89, 1, "#ffffff", "left", 0, b);
+      });
+    }
+
+    function drawFence(t) {
+      // 울타리 뒤 관중
+      let i = 100;
+      for (let x = 6; x < 222; x += 13) fan(x, 104, i++, t);
+      b.drawImage(fenceLayer, 0, 0);
+    }
+
+    // 전광판: 평소엔 은은하게 글씨가 흐르고, 골/선방 때 번쩍이면서 "GOAL!" "SAVE!" 표시
+    let goalFlashUntil = 0;    // 이 시간까지 번쩍임
+    let flashKind = "goal";    // "goal" 빨강/노랑 GOAL!, "save" 파랑/하늘 SAVE!
+    let now = 0;
+    const LED_TEXT = "PK CHAOS  *  NIGHT CUP  *  NO DIVING... JUST KIDDING  *  ";
+
+    function drawBoards() {
+      const flashing = now < goalFlashUntil;
+      const blink = Math.floor(now * 8) % 2 === 0;
+      for (let i = 0; i < 5; i++) {
+        let c = "#10152a";
+        if (flashing) {
+          const [c1, c2] = flashKind === "save" ? ["#7fd3ff", "#2e6fd8"] : ["#e8c547", "#d63a2f"];
+          c = (i + (blink ? 0 : 1)) % 2 ? c1 : c2;
+        }
+        rect(i * 64, 112, 64, 11, c);
+      }
+      if (!flashing) {                                     // 흐르는 LED 글씨
+        b.save();
+        b.beginPath(); b.rect(0, 112, W, 11); b.clip();
+        const tw = LED_TEXT.length * 6;
+        const off = -((now * 22) % tw);
+        b.globalAlpha = 0.85;
+        for (let k = 0; k < 3; k++) ptext(LED_TEXT, off + k * tw, 114, 1, "#d79a2c", "left", 0, b);
+        b.globalAlpha = 1;
+        b.restore();
+      }
+      for (let i = 0; i < 5; i++) {
+        rect(i * 64, 112, 64, 1, "rgba(255,255,255,0.25)");
+        rect(i * 64, 112, 1, 11, "rgba(0,0,0,0.5)");      // 칸 구분선
+      }
+      b.globalAlpha = 0.12;                                // LED 가로줄 질감
+      for (let y = 113; y < 123; y += 2) rect(0, y, W, 1, "#000000");
+      b.globalAlpha = 1;
+    }
+
+    function drawGrass() {
+      b.drawImage(grassLayer, 0, 0);
+    }
+
+    // 골대 크기 (여기 숫자만 바꾸면 골대가 커지거나 작아져)
+    const GOAL = { left: 70, right: 250, top: 50, bottom: 124 };
+
+    // 그물이 공에 밀려서 뒤로 출렁이는 정도 (출렁 → 점점 잦아듦)
+    let netHit = null;
+    function netOffset(x, y) {
+      if (!netHit) return [0, 0, 0];
+      const k = now - netHit.t0;
+      if (k > 1.2) return [0, 0, 0];
+      const amp = 10 * Math.exp(-k * 3) * Math.cos(k * 14 - 0.6);
+      const dx = netHit.x - x, dy = netHit.y - y;
+      const fall = Math.exp(-(dx * dx + dy * dy) / (2 * 18 * 18));
+      return [dx / 16 * fall * amp, dy / 16 * fall * amp, fall * Math.max(0, amp) / 10];
+    }
+
+    function drawGoal() {
+      const g = GOAL, w = g.right - g.left, h = g.bottom - g.top;
+      // 골대 안쪽 깊이 (뒤쪽 프레임 + 옆그물)
+      rect(g.left + 4, g.top + 4, w - 8, h - 4, "rgba(10,14,30,0.18)");
+      rect(g.left + 10, g.top + 9, w - 20, 1, "rgba(200,210,230,0.35)");       // 뒤쪽 크로스바
+      line(g.left + 4, g.top + 4, g.left + 10, g.top + 9, "rgba(200,210,230,0.35)");
+      line(g.right - 4, g.top + 4, g.right - 10, g.top + 9, "rgba(200,210,230,0.35)");
+      line(g.left + 10, g.top + 9, g.left + 10, g.bottom, "rgba(200,210,230,0.25)");
+      line(g.right - 10, g.top + 9, g.right - 10, g.bottom, "rgba(200,210,230,0.25)");
+
+      // 그물 (공 맞으면 실제로 출렁)
+      const active = netHit && now - netHit.t0 < 1.2;
+      const NET = "rgba(255,255,255,0.32)";
+      if (!active) {
+        for (let x = g.left + 4; x < g.right - 4; x += 6) rect(x, g.top + 4, 1, h - 4, NET);
+        for (let y = g.top + 4; y < g.bottom; y += 6) rect(g.left + 4, y, w - 8, 1, NET);
+      } else {
+        const plot = (x, y) => {
+          const [ox, oy, f] = netOffset(x, y);
+          rect(x + ox, y + oy, 1, 1, f > 0.15 ? "rgba(255,255,255,0.18)" : NET);   // 밀린 부분은 더 어둡게(뒤로 들어감)
+        };
+        for (let x = g.left + 4; x < g.right - 4; x += 6) for (let y = g.top + 4; y < g.bottom; y++) plot(x, y);
+        for (let y = g.top + 4; y < g.bottom; y += 6) for (let x = g.left + 4; x < g.right - 4; x++) plot(x, y);
+      }
+
+      // 골대 (하이라이트 + 그림자로 둥근 느낌)
+      rect(g.left, g.top, w, 4, "#eef1f6");
+      rect(g.left, g.top, w, 1, "#ffffff");
+      rect(g.left, g.top + 3, w, 1, "#b9c0cc");
+      rect(g.left, g.top, 4, h + 1, "#eef1f6");
+      rect(g.left, g.top, 1, h + 1, "#ffffff");
+      rect(g.left + 3, g.top + 4, 1, h - 3, "#b9c0cc");
+      rect(g.right - 4, g.top, 4, h + 1, "#eef1f6");
+      rect(g.right - 4, g.top, 1, h + 1, "#ffffff");
+      rect(g.right - 1, g.top + 4, 1, h - 3, "#b9c0cc");
+    }
+
+    // =============================================
+    //  🎮 조작 키
+    // =============================================
+    // e.code = 키보드의 "물리적인 자리"라서 한글 입력 상태여도 작동해!
+    // =============================================
+    //  🔁 공수 교대: 키는 "사람"을 따라감, 기능은 "역할"을 따라감
+    // =============================================
+    //  각자 방향키 4개 + 6칸 키를 씀. 키커가 되면 키커 기능, 키퍼가 되면 키퍼 기능으로 바뀜
+    //
+    //   P1:  W/A/S/D     U I O        P2:  ↑/←/↓/→     Ins  Home  PgUp
+    //                    J K L                          Del  End   PgDn
+    const KEYSETS = {
+      P1: { up: "KeyW", down: "KeyS", left: "KeyA", right: "KeyD",
+            grid: ["KeyU", "KeyI", "KeyO", "KeyJ", "KeyK", "KeyL"] },
+      P2: { up: "ArrowUp", down: "ArrowDown", left: "ArrowLeft", right: "ArrowRight",
+            grid: ["Insert", "Home", "PageUp", "Delete", "End", "PageDown"] },
+    };
+    // 6칸 키 → 기능 (위 3개 / 아래 3개)
+    const KICKER_GRID = ["chip", "curve", "taunt",      // U/Ins 칩슛, I/Home 감아차기, O/PgUp 도발
+                         "shoot", "stop", "foot"];      // J/Del 슛,   K/End 멈칫,      L/PgDn 주발
+    const KEEPER_GRID = ["slide", "spread", "taunt",    // U/Ins 슬라이딩, I/Home 대자 막기, O/PgUp 압박 도발
+                         "dive", "fake", "handstand"];  // J/Del 다이빙,   K/End 페이크,     L/PgDn 물구나무
+
+    // CONTROLS.P1 = 지금 "키커" 조작키, CONTROLS.P2 = 지금 "키퍼" 조작키 (교대할 때마다 다시 만듦)
+    const CONTROLS = { P1: {}, P2: {} };
+    let kickerId = "P1";                                 // 지금 차는 사람
+    const keeperId = () => (kickerId === "P1" ? "P2" : "P1");
+
+    function buildControls() {
+      const ks = KEYSETS[kickerId], kp = KEYSETS[keeperId()];
+      const kick = { left: ks.left, right: ks.right, up: ks.up, down: ks.down };
+      KICKER_GRID.forEach((f, i) => (kick[f] = ks.grid[i]));
+      const keep = { left: kp.left, right: kp.right, jump: kp.up, block: kp.down }; // W/↑ 위 다이빙 준비, S/↓ 버티기
+      KEEPER_GRID.forEach((f, i) => (keep[f] = kp.grid[i]));
+      CONTROLS.P1 = kick;
+      CONTROLS.P2 = keep;
+    }
+    buildControls();
+
+    // 게임에 쓰는 모든 키 (화면 스크롤 막기용)
+    const ALL_KEYS = [...Object.values(KEYSETS.P1).flat(), ...Object.values(KEYSETS.P2).flat()];
+
+    const SPEED = { kicker: 60, keeper: 90, runup: 75 }; // 1초에 움직이는 픽셀 수
+    const PAUSE_TIME = 0.6;                              // 멈칫 시간 (초)
+
+    // =============================================
+    //  📦 게임 상태
+    // =============================================
+    // 진행 순서: ready(준비) → runup(도움닫기) ⇄ pause(멈칫) → kick(차기) → flight(공 날아감) → result(결과)
+    let phase = "ready";
+    let pauseUntil = 0, kickAt = 0, resultUntil = 0, resultText = "";
+
+    const BALL_HOME = { x: 160, y: 151 };
+    const ball = { x: BALL_HOME.x, y: BALL_HOME.y, r: 4, from: null, to: null, t0: 0, dur: 0.45 };
+
+    // foot: "R" = 오른발잡이 (공 왼쪽에 섬), "L" = 왼발잡이 (공 오른쪽에 섬)
+    const KICKER_START = { R: 46, L: 274, y: 178 };
+    const kicker = { x: KICKER_START.R, y: KICKER_START.y, moving: false, foot: "R", kickUntil: 0, tauntUntil: 0, tauntType: 0, tauntStart: 0 };
+    const keeper = {
+      x: 160, moving: false, stunUntil: 0, stunType: "",
+      state: "stand", stateT0: 0, stateUntil: 0,          // stand / dive / jump / block / fake / taunt
+      diveDir: 1, diveHigh: false, diveFrom: 160, diveTo: 160,
+      fakeDir: 1, lastDir: 1, tauntType: 0, pointDir: 1,
+      cloneUntil: 0, cloneUsed: false,
+      handstand: false, pressureUntil: 0,
+      committedAt: 0,                                       // 이번 라운드 다이빙/슬라이딩 한 시각
+    };
+
+    let footFlashUntil = 0;
+    let ghost = null;                                  // 순간이동 잔상 { x, y, until }
+    const effectPopup = { P1: null, P2: null };        // { text, until }
+
+    function popup(p, text, sec = 1) { effectPopup[p] = { text, until: now + sec, sec }; }
+
+    // =============================================
+    //  😜 도발 (O) — 준비 중일 때만. 누를 때마다 랜덤 동작 + 랜덤 멘트
+    // =============================================
+    const TAUNT_LINES = [
+      "ㅋㅋ 쫄?", "어디로 찰까~?", "눈 감고 차도 들어감", "키퍼 어디 봄?",
+      "오늘 해트트릭 각", "손 떨리는 거 다 보임", "왼쪽? 오른쪽? 메롱~", "🎵 랄라~",
+      "엄마 나 TV 나와?", "이거 넣으면 치킨 ㅇㅋ?", "골대가 넓어 보이네~",
+    ];
+    const TAUNT_TIME = 1.5;
+    // 0 엉덩이 춤, 1 두 팔 번쩍, 2 방방 뛰기, 3 드러눕기, 4 슈퍼 점프, 5 플로스 막춤, 6 로봇춤
+    const TAUNT_TYPES = 7;
+    const THROW_CHANCE = 0.15;          // 도발할 때 15% 확률로 공/바나나 투척 (라운드당 1번)
+    function taunt() {
+      if (!hiddenTauntUsed && Math.random() < THROW_CHANCE) { throwTaunt(); return; }
+      kicker.tauntStart = now;
+      kicker.tauntUntil = now + TAUNT_TIME;
+      kicker.tauntType = Math.floor(Math.random() * TAUNT_TYPES);
+      popup("P1", TAUNT_LINES[Math.floor(Math.random() * TAUNT_LINES.length)], TAUNT_TIME);
+      stats[kickerId].taunts++;
+      maybeSay("kTaunt", 0.6);
+    }
+
+    // =============================================
+    //  🤬 투척 도발 — 도발(O) 누르면 15% 확률로 발동, 라운드당 1번
+    // =============================================
+    //  랜덤 2종:
+    //   - 얼굴 강타: 주머니에서 공 하나 더 꺼내서 키퍼 얼굴에 뻥 → 키퍼 기절 (별 빙글빙글)
+    //   - 바나나: 바나나 껍질 휙 → 키퍼 미끄러져서 벌러덩
+    //  기절/넘어진 동안 키퍼는 못 움직이고, 그때 공 오면 무조건 골!
+    //  P2는 ←/→ 연타로 빨리 일어날 수 있음
+    const STUN_TIME = 2.2;
+    const MASH_RECOVER = 0.12;          // 연타 1번에 줄어드는 기절 시간
+    let hiddenTauntUsed = false;
+    let projectile = null;              // 날아가는 공/바나나 { type, x0, y0, x1, y1, t0, dur }
+
+    function throwTaunt() {
+      hiddenTauntUsed = true;
+      kicker.tauntUntil = 0;            // 일반 도발 취소
+      const type = Math.random() < 0.5 ? "ball" : "banana";
+      projectile = {
+        type, t0: now, dur: type === "ball" ? 0.35 : 0.6,
+        x0: kicker.x, y0: kicker.y - 40,
+        x1: keeper.x, y1: type === "ball" ? 82 : 120,          // 얼굴 / 발밑
+      };
+      popup("P1", type === "ball" ? "받아라!!" : "바나나 선물 🍌", 1.2);
+      stats[kickerId].throws++;
+      say(type === "ball" ? "throwBall" : "throwBanana", 2);
+    }
+
+    function updateProjectile() {
+      if (!projectile) return;
+      const p = (now - projectile.t0) / projectile.dur;
+      if (p >= 1) {                                       // 명중!
+        keeper.stunUntil = now + STUN_TIME;
+        keeper.stunType = projectile.type;
+        if (projectile.type === "banana") bananaOnGround = { x: projectile.x1, until: now + STUN_TIME + 1 };
+        popup("P2", projectile.type === "ball" ? "아야!! @_@" : "으아악 미끄러!!", 1.5);
+        sfx.boing();
+        addTrauma(0.35);
+        FX.sparks(projectile.x1, projectile.y1);
+        stats[keeperId()].stunned++;
+        projectile = null;
+      }
+    }
+    let bananaOnGround = null;
+
+    function drawBanana(x, y) {
+      rect(x - 3, y, 7, 2, "#f2d024");
+      rect(x - 4, y - 2, 2, 2, "#f2d024");
+      rect(x + 3, y - 2, 2, 2, "#f2d024");
+      rect(x - 1, y - 1, 2, 1, "#6b4a1a");
+    }
+
+    function drawProjectile() {
+      if (bananaOnGround && now < bananaOnGround.until) drawBanana(bananaOnGround.x + 10, 121);
+      if (!projectile) return;
+      const p = Math.min(1, (now - projectile.t0) / projectile.dur);
+      const x = projectile.x0 + (projectile.x1 - projectile.x0) * p;
+      const arc = projectile.type === "banana" ? 35 : 8;
+      const y = projectile.y0 + (projectile.y1 - projectile.y0) * p - Math.sin(Math.PI * p) * arc;
+      if (projectile.type === "ball") {
+        disc(x, y, 3, "#fafafa");
+        rect(x - 1, y - 1, 2, 2, "#333");
+      } else {
+        drawBanana(x, y);
+      }
+    }
+
+    // =============================================
+    //  🤝 히든 악수 (O + K 동시에)
+    // =============================================
+    //  키커가 키퍼한테 걸어가서 악수 → 다시 제자리로. 그동안 둘 다 못 움직임
+    const HS_SHAKE_TIME = 1.3;
+    const HS_WALK_SPEED = 80;
+    let hsHome = null, hsShakeUntil = 0;
+
+    function handshake() {
+      // 방금 O 눌러서 투척이 나갔으면 취소하고 악수로
+      if (projectile && now - projectile.t0 < COMBO_WINDOW) { projectile = null; hiddenTauntUsed = false; }
+      kicker.tauntUntil = 0;
+      effectPopup.P1 = null;
+      hsHome = { x: kicker.x, y: kicker.y };
+      phase = "hs_go";
+      stats[kickerId].handshakes++;
+      say("handshake", 2);
+    }
+
+    function hsSpot() {
+      // 키퍼 옆 (키커가 오던 쪽)
+      const side = hsHome.x < keeper.x ? -1 : 1;
+      return { x: keeper.x + side * 20, y: 126 };
+    }
+
+    // 목표 지점으로 걸어감. 도착하면 true
+    function walkTo(target, dt) {
+      const dx = target.x - kicker.x, dy = target.y - kicker.y;
+      const dist = Math.hypot(dx, dy), step = HS_WALK_SPEED * dt;
+      if (dist <= step) { kicker.x = target.x; kicker.y = target.y; return true; }
+      kicker.x += dx / dist * step; kicker.y += dy / dist * step;
+      kicker.moving = true;
+      return false;
+    }
+
+    function updateHandshake(dt) {
+      if (phase === "hs_go" && walkTo(hsSpot(), dt)) {
+        phase = "hs_shake";
+        hsShakeUntil = now + HS_SHAKE_TIME;
+        popup("P1", "GG 👍", HS_SHAKE_TIME);
+        popup("P2", "ㅇㅇ 잘 부탁~", HS_SHAKE_TIME);
+      } else if (phase === "hs_shake" && now >= hsShakeUntil) {
+        phase = "hs_back";
+      } else if (phase === "hs_back" && walkTo(hsHome, dt)) {
+        phase = "ready";
+      }
+    }
+
+    // 이름표/말풍선 높이도 키커 크기에 맞춤
+    function kOff(n) { return n * kickerScale(); }
+
+    // 멀리 갈수록 작아 보이게 (원근감)
+    function kickerScale() {
+      return 1 - Math.max(0, (KICKER_START.y - kicker.y) / (KICKER_START.y - 126)) * 0.4;
+    }
+
+    function drawHandshake(t) {
+      if (phase !== "hs_shake") return;
+      const side = hsHome.x < keeper.x ? -1 : 1;
+      const bob = Math.sin(t * 18) > 0 ? -2 : 1;           // 위아래 흔들흔들
+      const hx = keeper.x + side * 13;
+      rect(keeper.x + side * 9 - (side < 0 ? 4 : 0), 93, 4, 4, keeperTeam.color);   // 키퍼 팔 뻗기
+      rect(hx - 3, 96 + bob, 7, 4, "#f1c27d");                             // 맞잡은 손
+      rect(hx - 3, 96 + bob, 3, 4, "#f4f4f4");                             // 키퍼 장갑
+      if (Math.sin(t * 9) > 0) rect(hx, 88 + bob, 1, 3, "#ffe94d");        // 반짝
+    }
+
+    // =============================================
+    //  ⌨️ 키 입력
+    // =============================================
+    const held = {};                                   // 지금 눌려있는 키들
+    // 링크(다른 사이트 안)에서 열면 화면을 한 번 클릭해야 키보드가 먹힘 → 클릭하면 포커스 잡기
+    canvas.addEventListener("pointerdown", () => { try { window.focus(); } catch (e) {} });
+    let hasFocus = document.hasFocus();
+    window.addEventListener("focus", () => (hasFocus = true));
+    window.addEventListener("blur", () => (hasFocus = false));
+
+    // 1인용일 땐 사람이 P2 키 눌러도 무시 (CPU 전용)
+    const blockedHuman = (e) => gameMode === "1p" && e.isTrusted && Object.values(KEYSETS.P2).flat().includes(e.code);
+
+    document.addEventListener("keydown", (e) => {
+      if (ALL_KEYS.includes(e.code)) e.preventDefault(); // 화살표/Home/End 등으로 화면 스크롤 방지
+      if (blockedHuman(e)) return;
+      held[e.code] = true;
+      if (gameState !== "playing" || paused || showControls) return; // 타이틀/일시정지 중엔 게임 조작 안 받음
+      if (now < countdownEnd) return;                    // 3·2·1 카운트다운 중엔 대기
+      const isP2 = Object.values(CONTROLS.P2).includes(e.code); // 키퍼 키인지
+      if (e.repeat) return;                            // 꾹 누르고 있을 때 반복 입력 무시
+
+      const c = CONTROLS.P1;
+      // 조준은 공 차기 전까지 언제든 (슛 전/후 상관없음)
+      if (["ready", "runup", "pause", "kick"].includes(phase)) {
+        stepAim(e.code);
+        // U: 칩슛! 준비 중이면 바로 달려가고, J로 달려가는 중이면 칩슛으로 바뀜
+        // I: 감아차기! (U랑 똑같이 바로 발동 / 달려가는 중이면 감아차기로 바뀜)
+        // 🤫 히든: J + U + I 를 (거의) 동시에 누르면 괴랄슛!
+        if ([c.shoot, c.chip, c.curve].includes(e.code)) {
+          lastShotPress[e.code] = now;
+          const all = [c.shoot, c.chip, c.curve].every(k => now - (lastShotPress[k] ?? -9) < COMBO_WINDOW);
+          if (all) {
+            crazyMode = true;
+            if (phase === "ready") phase = "runup";
+            return;
+          }
+        }
+        if (e.code === c.curve) {
+          chipMode = false;
+          curveMode = true;
+          if (phase === "ready") phase = "runup";
+        }
+        if (e.code === c.chip) {
+          chipMode = true;
+          curveMode = false;                            // 마지막에 누른 슛으로 결정
+          if (phase === "ready") phase = "runup";
+        }
+      }
+      if (e.code === c.foot  && phase === "ready") switchFoot();
+      // 🤝 히든: O(도발) + K(멈칫) 동시에 → 키퍼한테 가서 악수하고 돌아옴
+      if ((e.code === c.taunt || e.code === c.stop) && phase === "ready") {
+        lastShotPress[e.code] = now;
+        if (now - (lastShotPress[c.taunt] ?? -9) < COMBO_WINDOW &&
+            now - (lastShotPress[c.stop] ?? -9) < COMBO_WINDOW) {
+          handshake();
+          return;
+        }
+      }
+      if (e.code === c.taunt && phase === "ready") taunt();
+
+      // P2: 기절/넘어졌을 때 ←/→ 연타하면 빨리 일어남
+      if ((e.code === CONTROLS.P2.left || e.code === CONTROLS.P2.right) && now < keeper.stunUntil) {
+        keeper.stunUntil -= MASH_RECOVER;
+      }
+      if (isP2) keeperKey(e.code);
+      if (e.code === c.shoot && phase === "ready") phase = "runup";
+      if (e.code === c.stop  && phase === "runup") {
+        phase = "pause";
+        pauseUntil = now + PAUSE_TIME;
+        popup("P1", "멈칫!");
+      }
+
+    });
+    document.addEventListener("keyup", (e) => { if (!blockedHuman(e)) held[e.code] = false; });
+
+    // =============================================
+    //  🦶 주발 바꾸기: 화면 절반을 기준으로 반대편에 "확" 순간이동
+    // =============================================
+    function switchFoot() {
+      ghost = { x: kicker.x, y: kicker.y, until: now + 0.25 };  // 잔상 남기기
+      kicker.foot = kicker.foot === "R" ? "L" : "R";
+      kicker.x = W - kicker.x;                                  // 화면 가운데 기준 좌우 반전
+      footFlashUntil = now + 0.8;
+      maybeSay("foot", 0.35);
+    }
+
+    // 주발에 따라 키커가 설 수 있는 범위
+    function kickerRange() {
+      return kicker.foot === "R" ? [20, BALL_HOME.x - 20] : [BALL_HOME.x + 20, 300];
+    }
+    // 차는 자리 (공 바로 옆)
+    function kickSpot() {
+      return { x: BALL_HOME.x + (kicker.foot === "R" ? -24 : 24), y: 163 };
+    }
+
+    // -1(왼쪽) / 0(가만히) / 1(오른쪽)
+    function dir(c) { return (held[c.right] ? 1 : 0) - (held[c.left] ? 1 : 0); }
+
+    // =============================================
+    //  🔄 매 프레임 상태 업데이트
+    // =============================================
+    function update(dt) {
+      kicker.moving = false;
+
+      // --- 키커 ---
+      if (phase === "ready") {
+        const d1 = dir(CONTROLS.P1);
+        kicker.x += d1 * SPEED.kicker * dt;
+        const [minX, maxX] = kickerRange();
+        kicker.x = Math.max(minX, Math.min(maxX, kicker.x));
+        kicker.moving = d1 !== 0;
+      }
+      else if (phase === "runup") {                    // 공을 향해 달려감
+        const spot = kickSpot();
+        const dx = spot.x - kicker.x, dy = spot.y - kicker.y;
+        const dist = Math.hypot(dx, dy);
+        const step = SPEED.runup * dt;
+        if (dist <= step) {                            // 도착 → 차기!
+          kicker.x = spot.x; kicker.y = spot.y;
+          phase = "kick";
+          kicker.kickUntil = now + 0.3;
+          kickAt = now + 0.12;
+        } else {
+          kicker.x += dx / dist * step;
+          kicker.y += dy / dist * step;
+          kicker.moving = true;
+        }
+      }
+      else if (phase === "pause") {
+        if (now >= pauseUntil) phase = "runup";        // 멈칫 끝나면 다시 달림
+      }
+      else if (phase === "kick") {
+        if (now >= kickAt) launchBall();
+      }
+      else if (phase === "flight") {
+        updateBall();
+      }
+      else if (phase === "result") {
+        if (now >= resultUntil) resetRound();
+      }
+      else if (phase.startsWith("hs_")) {
+        updateHandshake(dt);
+      }
+
+      // --- 키퍼 ---
+      updateKeeper(dt);
+
+      // --- 다이빙 착지 먼지 ---
+      if (keeper.state === "dive" && !keeper.landed && now - keeper.stateT0 > DIVE_WINDUP + DIVE_TIME + DIVE_FALL) {
+        keeper.landed = true;
+        FX.dust(keeper.x, 121, keeper.diveDir);
+        addTrauma(0.08);
+      }
+
+      // --- 단계 바뀔 때 중계 ---
+      if (phase !== lastPhase) {
+        if (lastPhase === "ready" && phase === "runup") maybeSay("runup", 0.45);
+        if (phase === "pause") say("pause", 2);
+        if (phase === "flight" && ball.crazy) say("crazy", 2);
+        lastPhase = phase;
+      }
+
+      updateParticles(dt);
+    }
+    let lastPhase = "ready";
+
+    // 골대 9칸 중 어디로 찰지: 방향키를 "톡톡" 눌러서 정함 (꾹 안 눌러도 됨!)
+    //   슛(J) 전에 눌러도, 후에 눌러도 똑같이 적용 → 공 차는 순간의 조준으로 날아감
+    //   A/D: 한 번 누를 때마다 왼쪽/오른쪽으로 한 칸  (왼 ← 가운데 → 오른)
+    //   W/S: 한 번 누를 때마다 위/아래로 한 칸        (위 ↑ 중간 ↓ 아래)
+    //   예) 가운데에서 A 두 번 = 왼쪽, 오른쪽에서 A 한 번 = 가운데
+    //   매 라운드 시작할 때 가운데로 초기화
+    const aim = { h: 1, v: 1 };            // h: 0왼 1가운데 2오른, v: 0위 1중간 2아래
+
+    function stepAim(code) {
+      const c = CONTROLS.P1;
+      if (code === c.left)  aim.h = Math.max(0, aim.h - 1);
+      if (code === c.right) aim.h = Math.min(2, aim.h + 1);
+      if (code === c.up)    aim.v = Math.max(0, aim.v - 1);
+      if (code === c.down)  aim.v = Math.min(2, aim.v + 1);
+    }
+
+    function aimTarget() {
+      const g = GOAL;
+      const xs = [g.left + 24, (g.left + g.right) / 2, g.right - 24];
+      const ys = [g.top + 14, (g.top + g.bottom) / 2 + 2, g.bottom - 10];
+      // 칩슛은 W/S 상관없이 항상 "하단"으로 떨어짐 (좌우 A/D만 적용)
+      const v = chipMode ? 2 : aim.v;
+      return { x: xs[aim.h], y: ys[v], row: v };
+    }
+
+    // 🥄 칩슛: 높이 띄워서 천천히 떨어지는 슛
+    //   키퍼가 미리 한쪽으로 움직였으면 거의 무조건 골,
+    //   대신 공이 느려서 키퍼가 가운데 버티고 있으면 쉽게 잡힘
+    let chipMode = false;
+    // 🌪️ 감아차기: 골대 바깥쪽으로 빠지는 것처럼 날아가다가 조준한 칸으로 휘어 들어옴
+    //   키퍼가 공 처음 방향만 보고 따라가면 낚임!
+    let curveMode = false;
+
+    // 🤪 히든 괴랄슛 (J + U + I 동시에)
+    //   공이 미친 듯이 휘청거리고 통통 튀다가 꽂힘. 20% 확률로 우주로 날아감 🚀
+    let crazyMode = false;
+    const COMBO_WINDOW = 0.3;          // 0.3초 안에 셋 다 누르면 "동시"로 인정
+    const lastShotPress = {};
+    const CURVE_BEND = 110;            // 반대쪽으로 얼마나 크게 가는 척하는지
+    const SHOT = {
+      normal: { dur: 0.6,  arc: 10 },    // dur = 날아가는 시간(초). 클수록 느림
+      chip:   { dur: 1.8,  arc: 0 },     // 느리게 (궤적은 updateBall에서 따로)
+      curve:  { dur: 0.8,  arc: 8 },
+      crazy:  { dur: 1.6,  arc: 0 },
+    };
+    const CHIP_KEEPER_SPEED = 25;   // 칩슛 날아오는 동안 키퍼가 따라갈 수 있는 속도 (느리게)
+
+    const MISS_CHANCE = { topCorner: 0.15, topCenter: 0.05, pressure: 0.12 };
+
+    function launchBall() {
+      ball.from = { ...BALL_HOME };
+      ball.to = aimTarget();
+      ball.crazy = crazyMode;
+      ball.chip = chipMode && !crazyMode;
+      ball.curve = curveMode && !chipMode && !crazyMode;
+      const type = ball.crazy ? "crazy" : ball.chip ? "chip" : ball.curve ? "curve" : "normal";
+      if (ball.crazy) {
+        ball.space = Math.random() < 0.2;                       // 20% 우주행
+        if (ball.space) ball.to = { x: 40 + Math.random() * 240, y: -60, row: 0 };
+        ball.wobAmp = 45 + Math.random() * 30;
+        ball.wobFreq = 3 + Math.random() * 3;
+        ball.wobPhase = Math.random() * Math.PI * 2;
+        popup("P1", "⁉️⁉️⁉️", 1.5);
+      }
+      ball.dur = SHOT[type].dur;
+      ball.arc = SHOT[type].arc;
+
+      // ⚖️ 실축 확률: 위쪽 구석 15%, 위쪽 가운데 5%
+      //    키퍼가 압박 도발(O) 하고 4초 안에 차면 → 실축 확률↑ (옆 칸도 골대 밖으로 나갈 수 있음)
+      ball.pressured = now < keeper.pressureUntil;
+      ball.miss = false;
+      if (!ball.chip && !ball.crazy) {
+        let chance = 0;
+        if (aim.v === 0) chance = aim.h === 1 ? MISS_CHANCE.topCenter : MISS_CHANCE.topCorner;
+        if (ball.pressured && aim.h !== 1) chance += MISS_CHANCE.pressure;
+        if (Math.random() < chance) {
+          ball.miss = true;
+          const out = aim.h === 0 ? -1 : aim.h === 2 ? 1 : 0;
+          if (aim.v === 0) {                                     // 골대 위로
+            ball.missKind = "over";
+            ball.to = { x: ball.to.x + out * 14, y: GOAL.top - 16, row: 0 };
+          } else {                                               // 골대 옆으로
+            ball.missKind = "wide";
+            ball.to = { x: out < 0 ? GOAL.left - 14 : GOAL.right + 14, y: ball.to.y, row: ball.to.row };
+          }
+        }
+      }
+      if (ball.curve) {
+        // 🎣 낚시 궤적: 처음엔 "반대쪽"으로 가는 척하다가 조준한 쪽으로 확 휘어 들어옴
+        //   왼쪽 조준 → 오른쪽으로 가는 척 / 오른쪽 조준 → 왼쪽으로 가는 척
+        //   가운데 조준 → 주발 방향으로 가는 척 (오른발이면 오른쪽)
+        const fake = aim.h === 0 ? 1 : aim.h === 2 ? -1 : (kicker.foot === "R" ? 1 : -1);
+        ball.ctrl = {
+          x: BALL_HOME.x + fake * CURVE_BEND,
+          y: (ball.from.y + ball.to.y) / 2 - 10,
+        };
+      }
+      ball.t0 = now;
+      ball.trail = [];
+      phase = "flight";
+      sfx.kick();
+      FX.grass(BALL_HOME.x, BALL_HOME.y + 3);
+      addTrauma(0.12);
+      freeze(0.04);
+      aiOnLaunch();
+    }
+
+    function updateBall() {
+      const p = Math.min(1, (now - ball.t0) / ball.dur);  // 0 → 1 진행도
+      if (ball.chip) {
+        // 🥄 칩슛: 높이 떠서 목표 위까지 간 다음 → 위에서 아래로 "뚝" 떨어짐
+        const UP = 0.55;                                   // 55%까지는 올라가면서 이동
+        const peakY = GOAL.top - 22;                       // 크로스바보다 한참 위
+        if (p < UP) {
+          const q = p / UP;
+          const ease = 1 - (1 - q) * (1 - q);              // 처음 빠르고 점점 느려짐
+          ball.x = ball.from.x + (ball.to.x - ball.from.x) * ease;
+          ball.y = ball.from.y + (peakY - ball.from.y) * ease;
+        } else {
+          const q = (p - UP) / (1 - UP);
+          ball.x = ball.to.x;                              // 수직 낙하
+          ball.y = peakY + (ball.to.y - peakY) * q * q;    // 점점 빨라지며 떨어짐 (중력)
+        }
+      } else if (ball.crazy) {
+        // 빨라졌다 느려졌다 + 좌우 휘청 + 공중에서 통통 튐
+        const q = Math.min(1, Math.max(0, p + 0.12 * Math.sin(p * Math.PI * 4)));
+        ball.x = ball.from.x + (ball.to.x - ball.from.x) * q
+               + Math.sin(q * Math.PI * ball.wobFreq + ball.wobPhase) * ball.wobAmp * Math.sin(Math.PI * q);
+        ball.y = ball.from.y + (ball.to.y - ball.from.y) * q
+               - Math.abs(Math.sin(q * Math.PI * 3)) * 28 * (1 - q);
+      } else if (ball.curve) {
+        // 곡선 (시작 → 바깥쪽 꺾임점 → 목표) 부드럽게 한 번만 휨
+        const a = ball.from, c = ball.ctrl, d = ball.to, u = 1 - p;
+        ball.x = u * u * a.x + 2 * u * p * c.x + p * p * d.x;
+        ball.y = u * u * a.y + 2 * u * p * c.y + p * p * d.y - Math.sin(Math.PI * p) * ball.arc;
+      } else {
+        ball.x = ball.from.x + (ball.to.x - ball.from.x) * p;
+        ball.y = ball.from.y + (ball.to.y - ball.from.y) * p - Math.sin(Math.PI * p) * ball.arc; // 살짝 포물선
+      }
+      ball.r = Math.max(2, Math.round(4 - 2 * p));        // 멀어질수록 작게
+      // 칩슛/감아차기는 꼬리(잔상)를 남김
+      if (ball.chip || ball.curve || ball.crazy) {
+        ball.trail.push({ x: ball.x, y: ball.y });
+        if (ball.trail.length > (ball.crazy ? 30 : 14)) ball.trail.shift();
+      }
+      if (p >= 1) resolveShot();
+    }
+
+    // 결과 판정 + 연출 (소리·흔들림·멈춤·파티클·관중·중계 한 번에 = "쾅" 느낌)
+    function resolveShot() {
+      const K = kickerId, G = keeperId();
+      const finish = () => { phase = "result"; resultUntil = now + 2.2; };
+
+      // ---------- 실축 ----------
+      if ((ball.crazy && ball.space) || ball.miss) {
+        resultText = "MISS!";
+        recordShot(false);
+        stats[K].streakG = 0;
+        sfx.miss();
+        addTrauma(0.2);
+        crowdReact("ooh", 1.6);
+        if (ball.crazy && ball.space) { popup("P1", "어… 어디 갔지?", 2); popup("P2", "ㅋㅋㅋㅋㅋ", 2); say("missSpace", 3); }
+        else if (ball.missKind === "wide") { popup("P1", "아 골대 밖으로!!", 2); popup("P2", ball.pressured ? "압박 성공 😎" : "땡큐~", 2); say("missWide", 3); }
+        else { popup("P1", "아 하늘로!!", 2); popup("P2", ball.pressured ? "압박 성공 😎" : "땡큐~", 2); say("missOver", 3); }
+        finish();
+        return;
+      }
+
+      const stunned = now < keeper.stunUntil;               // 기절/넘어진 키퍼는 못 막음
+      let saved = !stunned && keeperSaves();
+
+      // 🥷 분신술 중이면 분신 쪽으로 온 공도 50% 확률로 막음
+      let cloneSave = false;
+      if (!saved && !stunned && now < keeper.cloneUntil) {
+        const nearClone = [-CLONE_GAP, CLONE_GAP].some(off => Math.abs(ball.to.x - (keeper.x + off)) < 26);
+        if (nearClone && Math.random() < CLONE_SAVE_CHANCE) { saved = true; cloneSave = true; }
+      }
+
+      if (saved) {
+        // ---------- 선방 ----------
+        resultText = "SAVE!";
+        recordShot(false);
+        stats[K].streakG = 0;
+        stats[G].saves++; stats[G].streakS++;
+        sfx.save();
+        freeze(0.1); addTrauma(0.45);
+        FX.sparks(ball.to.x, ball.to.y);
+        crowdReact("ooh", 1.8);
+        flashKind = "save"; goalFlashUntil = now + 2;
+        const diving = keeper.state === "dive";
+        if (cloneSave)                 { popup("P2", "분신이 막았다?!", 2); say("saveClone", 3); }
+        else if (ball.chip)            { popup("P2", "다 보여~", 2);        say("saveChip", 3); }
+        else if (ball.curve)           { popup("P2", "안 속지롱", 2);        say("saveCurve", 3); }
+        else if (ball.crazy)           { popup("P2", "이걸 막네?!", 2);      say("saveCrazy", 3); }
+        else if (keeper.state === "slide")  { popup("P2", "쭈욱~ 세이브!", 2); say("saveSlide", 3); }
+        else if (keeper.state === "spread") { popup("P2", "⭐ 불가사리!", 2);   say("saveSpread", 3); }
+        else if (keeper.handstand)     { popup("P2", "거꾸로도 막음 ㅋ", 2); say("saveHand", 3); }
+        else if (diving)               { popup("P2", "슈퍼세이브!! 🧤", 2);  say("saveDive", 3); }
+        else                           { popup("P2", "고마워 택배~", 2);    say("saveCenter", 3); }
+        popup("P1", ["아아악!!", "말도 안 돼", "다시 차게 해줘…", "😱"][Math.floor(Math.random() * 4)], 2);
+        if (stats[G].streakS === 2) say("streakSave", 3);
+      } else {
+        // ---------- 골 ----------
+        resultText = "GOAL!";
+        recordShot(true);
+        stats[K].streakG++;
+        stats[G].streakS = 0;
+        if (ball.chip) stats[K].chipGoals++;
+        if (ball.curve) stats[K].curveGoals++;
+        sfx.goal();
+        freeze(0.08); addTrauma(0.5);
+        netHit = { x: ball.to.x, y: ball.to.y, t0: now };
+        FX.confetti(ball.to.x, ball.to.y, [kickerTeam.color, "#e8c547", "#ffffff"]);
+        crowdReact("cheer", 2.2);
+        flashKind = "goal"; goalFlashUntil = now + 2;
+        const panenka = ball.chip && keeper.committedAt > 0 && keeper.committedAt < ball.t0;
+        const wrongWay = (keeper.state === "dive" || keeper.state === "slide") &&
+                         Math.sign(ball.to.x - keeper.diveFrom) === -keeper.diveDir;
+        const corner = ball.to.row === 0 && aim.h !== 1;
+        if (stunned)        say("goalStun", 3);
+        else if (panenka)   say("goalPanenka", 3);
+        else if (ball.chip) say("goalChip", 3);
+        else if (ball.curve) say("goalCurve", 3);
+        else if (ball.crazy) say("goalCrazy", 3);
+        else if (wrongWay)  say("goalWrong", 3);
+        else if (corner)    say("goalCorner", 3);
+        else                say("goal", 3);
+        popup("P1", ["들어갔다!!", "가즈아!!", "계산대로야 ㅋ", "봤냐?!"][Math.floor(Math.random() * 4)], 2);
+        if (wrongWay) popup("P2", "반대로 뛰었다... 😭", 2);
+        if (stats[K].streakG === 3) say("streakGoal", 3);
+      }
+      finish();
+    }
+
+    function resetRound() {
+      const w = checkMatchEnd();
+      if (w && gameState === "playing") { endMatch(w); return; }
+      phase = "ready";
+      aim.h = 1; aim.v = 1;                 // 조준 가운데로 초기화
+      chipMode = false;                     // 칩슛 해제
+      curveMode = false;                    // 감아차기 해제
+      crazyMode = false;
+      hiddenTauntUsed = false;              // 투척 도발 다시 사용 가능
+      keeper.x = 160;                       // 키퍼 원위치
+      keeper.state = "stand";
+      keeper.cloneUsed = false;             // 분신술 다시 사용 가능
+      keeper.cloneUntil = 0;
+      keeper.handstand = false;
+      keeper.pressureUntil = 0;
+      keeper.committedAt = 0;
+      ball.x = BALL_HOME.x; ball.y = BALL_HOME.y; ball.r = 4; ball.trail = [];
+      keeper.stunUntil = 0;
+      kicker.tauntUntil = 0;
+      effectPopup.P1 = null; effectPopup.P2 = null;
+      swapRoles();
+      kicker.x = KICKER_START[kicker.foot];
+      kicker.y = KICKER_START.y;
+    }
+
+    // ⏱️ 샷 클락: 15초 안에 안 차면 자동으로 차버림 (조준해둔 방향으로)
+    const SHOT_CLOCK = 15;
+    let shotClockEnd = -1;                  // -1 = 아직 시작 안 함
+    let shotClockFrozen = SHOT_CLOCK;       // 차고 나면 멈춘 숫자 보여주기
+    const clockRunning = () => phase === "ready" || phase.startsWith("hs_");
+    function shotClockLeft() {
+      if (shotClockEnd < 0) return SHOT_CLOCK;
+      if (!clockRunning()) return shotClockFrozen;
+      return Math.min(SHOT_CLOCK, Math.max(0, Math.ceil(shotClockEnd - now)));
+    }
+    function updateShotClock() {
+      if (shotClockEnd < 0) shotClockEnd = now + SHOT_CLOCK;  // 첫 라운드 시작
+      if (clockRunning()) {
+        const left = Math.min(SHOT_CLOCK, Math.max(0, Math.ceil(shotClockEnd - now)));
+        if (left !== shotClockFrozen && left <= 5 && left > 0) { sfx.tick(); sfx.heart(); }   // 5초부터 째깍 + 심장 쿵쿵
+        shotClockFrozen = left;
+      }
+      if (phase === "ready" && now >= shotClockEnd) {         // 시간 초과 → 자동 슛
+        popup("P1", "헉 시간이!! ⏰", 1.5);
+        kicker.tauntUntil = 0;
+        phase = "runup";
+        stats[kickerId].timeouts++;
+        say("timeout", 2);
+      }
+    }
+
+    // 🔁 공수 교대: 찬 사람은 키퍼로, 막은 사람은 키커로
+    let swapBannerUntil = 0;
+    let swapBannerText = "공수 교대!";
+    function swapRoles() {
+      kickerId = keeperId();
+      kickerTeam = kickerId === "P1" ? P1 : P2;
+      keeperTeam = kickerId === "P1" ? P2 : P1;
+      buildControls();
+      kicker.foot = "R";                    // 주발은 오른발로 초기화
+      swapBannerUntil = now + 1.6;
+      sfx.whistle();
+      shotClockEnd = now + SHOT_CLOCK;     // 새 라운드 15초 다시
+      decisiveKick = isDecisive();         // 이 킥으로 끝날 수 있으면 매치 포인트!
+      const sdStart = kickerId === "P1" && kicksTaken("P1") === REG_KICKS && kicksTaken("P2") === REG_KICKS;
+      if (sdStart)           { swapBannerText = "서든데스!";   say("sudden", 2); }
+      else if (decisiveKick) { swapBannerText = "매치 포인트!"; say("matchPoint", 2); }
+      else                   { swapBannerText = "공수 교대!";  say("swap", 1); }
+      aiPlanRound();                       // 1인용이면 CPU 계획
+    }
+
+    function drawSwapBanner() {
+      if (now > swapBannerUntil) return;
+      const left = swapBannerUntil - now;
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, left * 2);
+      ctx.fillStyle = "rgba(0,0,0,0.65)";
+      ctx.fillRect(0, 220, 960, 90);
+      ctx.textAlign = "center";
+      ctx.font = "900 34px sans-serif";
+      outlined(swapBannerText, 480, 262, "#fff", 8);
+      ctx.font = "bold 20px sans-serif";
+      ctx.fillStyle = kickerTeam.color;
+      ctx.fillText(`${kickerTeam.name} 키커`, 400, 292);
+      ctx.fillStyle = "#fff";
+      ctx.fillText("vs", 480, 292);
+      ctx.fillStyle = keeperTeam.color;
+      ctx.fillText(`${keeperTeam.name} 키퍼`, 560, 292);
+      ctx.restore();
+    }
+
+    // =============================================
+    //  🧍 캐릭터 그리기
+    // =============================================
+    // =============================================
+    //  🧤 키퍼
+    // =============================================
+    //  (P1 키 기준. P2는 같은 자리: Ins Home PgUp / Del End PgDn, 방향키 ↑←↓→)
+    //   A/D 이동       W 꾹 = 위쪽 다이빙 준비     S 꾹 = 버티기 (칩슛 카운터)
+    //   U 🛝 슬라이딩    I ⭐ 대자 막기             O 😵‍💫 압박 도발
+    //   J 🐟 다이빙      K 🤪 페이크                L 🤸 물구나무 (켜기/끄기)
+    //
+    //   J 다이빙 방향: J 누를 때 누르고 있는(또는 방금 누른) A/D 쪽으로.
+    //                 W도 같이 = 위쪽 다이빙 / 방향 없이 J만 = 제자리 점프
+    //   🤫 히든: O + K 동시에 → 분신술 (라운드당 1번)
+    //
+    //   ⚖️ 밸런스 핵심
+    //   - 다이빙/슬라이딩은 되돌릴 수 없음. 너무 일찍 뛰면 누워있어서 아래쪽밖에 못 막음
+    //   - 공 날아가는 중에도 다이빙 가능하지만 준비동작이 있어서 보고 반응하긴 빠듯함
+    //   - 압박 도발(O) 하고 4초 안에 차면: 키커 실축 확률↑ + 키퍼 손 닿는 범위↑
+    const DIVE_WINDUP = 0.12;       // 다이빙 전 준비동작 (이 사이엔 아직 제자리)
+    const DIVE_TIME = 0.28;         // 날아가는 시간
+    const DIVE_FALL = 0.5;          // 공중에서 천천히 떨어지는 시간 (이때까진 위/중간도 막음)
+    const DIVE_DOWN = 0.7;          // 착지 후 누워있는 시간 (이동 불가)
+    const DIVE_DIST = 100;          // 다이빙 거리 (클수록 멀리 날아감)
+    const DIVE_REACH = 38;          // 다이빙 몸 길이로 막는 범위
+    const JUMP_TIME = 0.55;
+    const SLIDE_TIME = 0.2;         // 슬라이딩: 다이빙보다 빠르고 멀리, 대신 땅볼(아래)만
+    const SLIDE_DIST = 105;
+    const SLIDE_DOWN = 0.6;
+    const SPREAD_TIME = 0.8;        // 대자 막기: 톡 = 0.8초, 꾹 = 계속
+    const BLOCK_TIME = 0.8;         // 버티기: 톡 = 0.8초, 꾹 = 계속
+    const FAKE_TIME = 0.6;
+    const PRESSURE_TIME = 4;        // 압박 도발 효과 시간
+    const PRESSURE_REACH = 5;       // 압박 중 키퍼 손 닿는 범위 보너스
+    const RECENT = 0.35;            // 방향키를 "방금" 눌렀다고 쳐주는 시간
+    const CLONE_TIME = 2.5;
+    const CLONE_GAP = 46;           // 분신 간격
+    const CLONE_SAVE_CHANCE = 0.5;  // 분신 쪽으로 오면 50% 확률로 막음
+
+    const KEEPER_TAUNT_LINES = ["어디로 찰래~?", "다 막는다 ㅋ", "👀👀👀", "흐물흐물~", "골대 꽉 찼지?", "쫄았네 쫄았어", "나 원래 문어임 🐙"];
+    const KICKER_PANIC_LINES = ["뭐야 저게...", "어디로 차야 되지..?", "저기 막히겠는데..", "😰"];
+    const KEEPER_TAUNT_TYPES = 3;   // 0 문어팔, 1 거대 흔들, 2 젤리 출렁
+
+    const keeperDirPress = {};      // 키퍼 방향키 마지막 누른 시간
+
+    function setKeeperState(state, sec) {
+      keeper.state = state;
+      keeper.stateT0 = now;
+      keeper.stateUntil = now + sec;
+    }
+
+    // 지금 누르고 있거나 방금 누른 좌우 방향 (-1, 0, 1)
+    function keeperHDir() {
+      const k = CONTROLS.P2;
+      if (held[k.left] && !held[k.right]) return -1;
+      if (held[k.right] && !held[k.left]) return 1;
+      const tl = now - (keeperDirPress[k.left] ?? -9), tr = now - (keeperDirPress[k.right] ?? -9);
+      if (Math.min(tl, tr) < RECENT) return tl < tr ? -1 : 1;
+      return 0;
+    }
+    function keeperWantsHigh() {
+      const k = CONTROLS.P2;
+      return held[k.jump] || now - (keeperDirPress[k.jump] ?? -9) < RECENT;
+    }
+
+    // 공 차기 전에 몸 날리면 "도박" 기록 + 중계
+    function noteEarlyDive() {
+      if (["runup", "pause", "kick", "ready"].includes(phase)) {
+        stats[keeperId()].earlyDives++;
+        maybeSay("earlyDive", 0.7, 2);
+      }
+    }
+
+    function keeperKey(code) {
+      const k = CONTROLS.P2;
+      if ([k.left, k.right, k.jump].includes(code)) keeperDirPress[code] = now;
+      if (now < keeper.stunUntil) return;
+      if (phase === "result" || phase.startsWith("hs_")) return;
+
+      // 🤸 물구나무는 언제든 켜고 끄기 (다른 동작이랑 같이 됨)
+      if (code === k.handstand) {
+        keeper.handstand = !keeper.handstand;
+        popup("P2", keeper.handstand ? "물구나무 🤸" : "원위치", 0.8);
+        if (keeper.handstand) maybeSay("handstand", 0.7);
+        return;
+      }
+
+      // 🥷 히든 분신술: O(도발) + K(페이크) 동시에
+      if (code === k.taunt || code === k.fake) {
+        lastShotPress[code] = now;
+        if (!keeper.cloneUsed &&
+            now - (lastShotPress[k.taunt] ?? -9) < COMBO_WINDOW &&
+            now - (lastShotPress[k.fake] ?? -9) < COMBO_WINDOW) {
+          keeper.cloneUsed = true;
+          keeper.cloneUntil = now + CLONE_TIME;
+          keeper.state = "stand";
+          popup("P2", "분신술!! 🥷", 1.2);
+          say("clone", 2);
+          return;
+        }
+      }
+
+      const free = ["stand", "taunt", "fake", "block", "spread"].includes(keeper.state);
+      if (!free) return;                                  // 다이빙/슬라이딩/점프 중엔 다른 동작 불가
+
+      if (code === k.dive) {
+        const d = keeperHDir();
+        if (d === 0) { setKeeperState("jump", JUMP_TIME); return; }   // 방향 없으면 제자리 점프
+        keeper.diveDir = d;
+        keeper.diveHigh = keeperWantsHigh();
+        keeper.diveFrom = keeper.x;
+        keeper.diveTo = Math.max(GOAL.left + 10, Math.min(GOAL.right - 10, keeper.x + d * DIVE_DIST));
+        setKeeperState("dive", DIVE_WINDUP + DIVE_TIME + DIVE_FALL + DIVE_DOWN);
+        keeper.committedAt = now;                         // 몸 날린 시각 (칩슛 판정용)
+        keeper.landed = false;
+        sfx.whoosh();
+        noteEarlyDive();
+      }
+      else if (code === k.slide) {
+        const d = keeperHDir() || keeper.lastDir;
+        keeper.diveDir = d;
+        keeper.diveFrom = keeper.x;
+        keeper.diveTo = Math.max(GOAL.left + 12, Math.min(GOAL.right - 12, keeper.x + d * SLIDE_DIST));
+        setKeeperState("slide", SLIDE_TIME + SLIDE_DOWN);
+        keeper.committedAt = now;
+        sfx.whoosh();
+        FX.dust(keeper.x, 121, d);
+        noteEarlyDive();
+      }
+      else if (code === k.spread) setKeeperState("spread", SPREAD_TIME);
+      else if (code === k.block)  setKeeperState("block", BLOCK_TIME);
+      else if (code === k.fake) {
+        keeper.fakeDir = keeperHDir() || keeper.lastDir;
+        keeper.lastDir = -keeper.fakeDir;                 // 다음 페이크는 반대쪽
+        setKeeperState("fake", FAKE_TIME);
+        popup("P2", Math.random() < 0.5 ? "간다?!" : "어어어?!", FAKE_TIME);
+        maybeSay("gFake", 0.4);
+      }
+      else if (code === k.taunt && phase !== "flight") {
+        keeper.tauntType = Math.floor(Math.random() * KEEPER_TAUNT_TYPES);
+        setKeeperState("taunt", TAUNT_TIME);
+        keeper.pressureUntil = now + PRESSURE_TIME;
+        popup("P2", KEEPER_TAUNT_LINES[Math.floor(Math.random() * KEEPER_TAUNT_LINES.length)], TAUNT_TIME);
+        popup("P1", KICKER_PANIC_LINES[Math.floor(Math.random() * KICKER_PANIC_LINES.length)], TAUNT_TIME);
+        stats[keeperId()].taunts++;
+        maybeSay("gTaunt", 0.7);
+      }
+    }
+
+    function updateKeeper(dt) {
+      keeper.moving = false;
+      updateProjectile();
+      const k = CONTROLS.P2;
+
+      if (keeper.state === "dive" || keeper.state === "slide") {
+        const wind = keeper.state === "dive" ? DIVE_WINDUP : 0;
+        const dur = keeper.state === "dive" ? DIVE_TIME : SLIDE_TIME;
+        const p = Math.min(1, Math.max(0, (now - keeper.stateT0 - wind) / dur));
+        keeper.x = keeper.diveFrom + (keeper.diveTo - keeper.diveFrom) * (1 - (1 - p) * (1 - p));
+      }
+      // 꾹 누르고 있으면 유지되는 동작
+      if (keeper.state === "block"  && held[k.block])  keeper.stateUntil = Math.max(keeper.stateUntil, now + 0.1);
+      if (keeper.state === "spread" && held[k.spread]) keeper.stateUntil = Math.max(keeper.stateUntil, now + 0.1);
+      if (keeper.state !== "stand" && now >= keeper.stateUntil) keeper.state = "stand";
+
+      // 걷기: 서 있거나 도발 중일 때만 (걸으면 도발 취소)
+      const stunned = now < keeper.stunUntil;
+      const chipFlight = phase === "flight" && ball.chip;
+      const phaseOk = (phase !== "flight" && phase !== "result" && !phase.startsWith("hs_")) || chipFlight;
+      if (phaseOk && !stunned && (keeper.state === "stand" || keeper.state === "taunt")) {
+        const d2 = dir(CONTROLS.P2);
+        const spd = (chipFlight ? CHIP_KEEPER_SPEED : SPEED.keeper) * (keeper.handstand ? 0.7 : 1);
+        keeper.x += d2 * spd * dt;
+        keeper.x = Math.max(GOAL.left + 24, Math.min(GOAL.right - 24, keeper.x));
+        keeper.moving = d2 !== 0;
+        if (d2 !== 0) {
+          keeper.lastDir = d2;
+          if (keeper.state === "taunt") keeper.state = "stand";
+        }
+      }
+    }
+
+    // 공이 도착한 순간 키퍼가 막았는지 (row: 0위 1중간 2아래)
+    function keeperSaves() {
+      // 🥄 칩슛 핵심: 공 차기 "전에" 다이빙/슬라이딩으로 먼저 몸 날린 키퍼는 칩슛 절대 못 막음
+      //   (일어나서 다시 서도 못 막음 → 공이 키퍼 머리 위로 넘어감)
+      if (ball.chip && keeper.committedAt > 0 && keeper.committedAt < ball.t0) return false;
+      const bonus = ball.pressured ? PRESSURE_REACH : 0;     // 압박 도발 보너스
+      const dx = ball.to.x - keeper.x;
+      const row = ball.to.row;
+      const ax = Math.max(0, Math.abs(dx) - bonus);
+      const e = now - keeper.stateT0;
+      const standReach = () => (ball.chip ? ax < 16 : ax < [10, 20, 14][row]);
+
+      switch (keeper.state) {
+        case "dive": {
+          const rel = Math.max(0, Math.abs(dx - keeper.diveDir * 4) - bonus);
+          const de = e - DIVE_WINDUP;                                  // 실제로 몸 날린 뒤 시간
+          if (de < DIVE_TIME * 0.6) return standReach();               // 아직 몸이 덜 뻗음
+          if (de > DIVE_TIME + DIVE_FALL) return row === 2 && rel < DIVE_REACH - 2; // 이미 누워있음 → 땅볼만
+          const rows = keeper.diveHigh ? [0, 1] : [1, 2];
+          return rows.includes(row) && rel < DIVE_REACH;
+        }
+        case "slide": {
+          if (e < SLIDE_TIME * 0.4) return standReach();
+          const rel = Math.max(0, Math.abs(dx - keeper.diveDir * 10) - bonus);
+          return row === 2 && rel < 38;                                // 아래 라인만, 대신 넓게
+        }
+        case "jump":
+          if (e < JUMP_TIME * 0.85) return row !== 2 && ax < 18;
+          return row === 1 && ax < 20;
+        case "spread":                                                 // ⭐ 대자: 전체적으로 범위↑
+          if (ball.chip) return ax < 30;
+          return ax < [22, 30, 26][row];
+        case "block":
+          if (ball.chip) return ax < 32;                               // 칩슛 카운터!
+          return row !== 0 && ax < 20;
+        default:                                                       // 서 있음 / 페이크 / 도발
+          return standReach();
+      }
+    }
+
+    // ---------- 키퍼 그리기 ----------
+    function drawKeeper(t, team) {
+      const stunned = now < keeper.stunUntil;
+      if (stunned && keeper.stunType === "banana") { drawKeeperFallen(t, team); return; }
+      if (keeper.state === "dive")  { drawKeeperDive(t, team); return; }
+      if (keeper.state === "slide") { drawKeeperSlide(t, team); return; }
+
+      // 분신 (반투명, 깜빡)
+      if (now < keeper.cloneUntil && !stunned) {
+        b.globalAlpha = Math.sin(t * 30) > 0 ? 0.55 : 0.35;
+        for (const off of [-CLONE_GAP, CLONE_GAP]) drawKeeperPose(t, team, keeper.x + off, {}, false);
+        b.globalAlpha = 1;
+      }
+
+      const o = {};                                   // 자세 옵션
+      const p = (now - keeper.stateT0) / Math.max(0.01, keeper.stateUntil - keeper.stateT0);
+      if (keeper.state === "jump")   { o.y = -Math.round(Math.sin(Math.PI * Math.min(1, p)) * 16); o.armsUp = true; }
+      if (keeper.state === "block")  { o.crouch = true; }
+      if (keeper.state === "spread") { o.spread = true; o.y = -Math.round(Math.abs(Math.sin(t * 6)) * 2); }
+      if (keeper.state === "fake") {
+        // 크게 휙! 갔다가 돌아옴 + 팔 허우적 + 한 발 들기
+        o.lean = Math.round(keeper.fakeDir * Math.sin(Math.PI * Math.min(1, p)) * 18);
+        o.flail = true;
+        o.legUp = keeper.fakeDir;
+      }
+      let sx = 1, sy = 1;                             // 도발용 늘리기/줄이기
+      if (keeper.state === "taunt") {
+        const ty = keeper.tauntType;
+        if (ty === 0) { o.wavy = true; o.lean = Math.round(Math.sin(t * 5) * 4); }                 // 문어팔
+        if (ty === 1) { o.spread = true; sx = sy = 1.2 + Math.sin(t * 8) * 0.08; }               // 거대 흔들
+        if (ty === 2) { sx = 1 + Math.sin(t * 12) * 0.25; sy = 1 - Math.sin(t * 12) * 0.2; o.wavy = true; } // 젤리
+      }
+
+      if (sx !== 1 || sy !== 1) {
+        b.save();
+        b.translate(keeper.x, 123);                   // 발 기준으로 늘리기
+        b.scale(sx, sy);
+        b.translate(-keeper.x, -123);
+        drawKeeperPose(t, team, keeper.x, o, stunned);
+        b.restore();
+      } else {
+        drawKeeperPose(t, team, keeper.x, o, stunned);
+      }
+    }
+
+    // 서 있는 자세 / 물구나무 자세 중 골라서 그림
+    function drawKeeperPose(t, team, kx, o, stunned) {
+      if (keeper.handstand) drawKeeperHandstand(t, team, kx, o);
+      else drawKeeperStanding(t, team, kx, o, stunned);
+    }
+
+    function drawKeeperStanding(t, team, kx, o, stunned) {
+      const idle = keeper.state === "stand" && !keeper.moving;
+      const sway = idle ? Math.round(Math.sin(t * 3) * 2) : 0;
+      const x = Math.round(kx) + sway;
+      const uy = (o.y || 0) + (o.crouch ? 6 : 0);    // 상체 높이 보정
+      const ly = o.y || 0;                            // 다리 높이 보정
+      const ux = x + (o.lean || 0);                   // 상체 좌우 (페이크)
+      const step = keeper.moving ? (Math.sin(t * 16) > 0 ? 2 : -2) : 0;
+      const wide = o.crouch ? 3 : o.spread ? 7 : 0;
+      const SKIN = "#f1c27d";
+
+      // 다리 (o.legUp: 그쪽 다리 번쩍)
+      const legTop = o.crouch ? 113 : 109;
+      const upL = o.legUp === -1 ? 6 : 0, upR = o.legUp === 1 ? 6 : 0;
+      rect(x - 7 - step - wide, 120 + ly - upL, 5, 3, "#222");
+      rect(x + 2 + step + wide, 120 + ly - upR, 5, 3, "#222");
+      rect(x - 6 - step - wide, legTop + ly, 4, 120 - legTop - upL, SKIN);
+      rect(x + 2 + step + wide, legTop + ly, 4, 120 - legTop - upR, SKIN);
+      rect(x - 6 - step - wide, 115 + ly - upL, 4, 5, team.color);
+      rect(x + 2 + step + wide, 115 + ly - upR, 4, 5, team.color);
+      rect(ux - 8, 104 + uy, 16, 6, "#1b1b2a");      // 바지
+      rect(ux - 9, 90 + uy, 18, 15, team.color);     // 유니폼
+      rect(ux - 1, 94 + uy, 2, 7, "#fff");           // 등번호 1
+
+      drawKeeperArms(t, team, ux, uy, o);
+
+      // 머리
+      disc(ux, 82 + uy, 8, SKIN);
+      rect(ux - 8, 74 + uy, 17, 4, "#3a2412");
+      if (stunned) {
+        for (const ex of [ux - 4, ux + 3]) {           // X X 눈
+          rect(ex, 80 + uy, 1, 1, "#111"); rect(ex + 1, 81 + uy, 1, 1, "#111"); rect(ex + 2, 82 + uy, 1, 1, "#111");
+          rect(ex + 2, 80 + uy, 1, 1, "#111"); rect(ex, 82 + uy, 1, 1, "#111");
+        }
+        disc(ux, 86 + uy, 1, "#8a3a2a");
+        for (let i = 0; i < 3; i++) {                  // 별 빙글빙글
+          const a = t * 6 + i * (Math.PI * 2 / 3);
+          rect(ux + Math.cos(a) * 11, 71 + uy + Math.sin(a) * 3, 2, 2, "#ffe94d");
+        }
+      } else {
+        rect(ux - 4, 81 + uy, 2, 2, "#111");
+        rect(ux + 3, 81 + uy, 2, 2, "#111");
+        if (o.flail || o.wavy) disc(ux, 86 + uy, 1, "#8a3a2a"); // 놀란 입
+        else rect(ux - 2, 86 + uy, 5, 1, "#8a3a2a");
+      }
+    }
+
+    // 팔 그리기 (서 있을 때 / 물구나무 공용은 아님)
+    function drawKeeperArms(t, team, ux, uy, o) {
+      const G = "#f4f4f4";
+      if (o.armsUp) {
+        rect(ux - 13, 68 + uy, 4, 22, team.color);
+        rect(ux + 9, 68 + uy, 4, 22, team.color);
+        rect(ux - 14, 63 + uy, 6, 5, G);
+        rect(ux + 8, 63 + uy, 6, 5, G);
+      } else if (o.spread) {                          // ⭐ 대각선으로 쭉
+        for (let i = 0; i < 5; i++) {
+          rect(ux - 11 - i * 3, 88 + uy - i * 4, 4, 4, team.color);
+          rect(ux + 7 + i * 3, 88 + uy - i * 4, 4, 4, team.color);
+        }
+        rect(ux - 28, 66 + uy, 6, 6, G);
+        rect(ux + 22, 66 + uy, 6, 6, G);
+      } else if (o.wavy) {                            // 🐙 문어팔 흐물흐물
+        for (const side of [-1, 1]) {
+          for (let i = 0; i < 5; i++) {
+            const wy = Math.round(Math.sin(t * 10 + i * 1.2 + side) * 3);
+            rect(side < 0 ? ux - 13 - i * 4 : ux + 9 + i * 4, 90 + uy + wy, 4, 3, team.color);
+          }
+          const gy = Math.round(Math.sin(t * 10 + 6 + side) * 3);
+          rect(side < 0 ? ux - 34 : ux + 29, 89 + uy + gy, 5, 5, G);
+        }
+      } else if (o.flail) {                           // 🤪 허우적
+        const f = Math.sin(t * 25) > 0;
+        rect(ux - 15, (f ? 76 : 92) + uy, 4, 12, team.color);
+        rect(ux + 11, (f ? 92 : 76) + uy, 4, 12, team.color);
+        rect(ux - 16, (f ? 72 : 103) + uy, 6, 5, G);
+        rect(ux + 10, (f ? 103 : 72) + uy, 6, 5, G);
+      } else if (o.crouch) {
+        rect(ux - 19, 98 + uy, 10, 4, team.color);   // 팔 낮게 벌림
+        rect(ux + 9, 98 + uy, 10, 4, team.color);
+        rect(ux - 23, 96 + uy, 5, 7, G);
+        rect(ux + 18, 96 + uy, 5, 7, G);
+      } else {
+        rect(ux - 17, 90 + uy, 8, 4, team.color);    // 양옆으로 벌림
+        rect(ux + 9, 90 + uy, 8, 4, team.color);
+        rect(ux - 21, 87 + uy, 5, 6, G);
+        rect(ux + 16, 87 + uy, 5, 6, G);
+      }
+    }
+
+    // 🤸 물구나무 (거꾸로: 장갑이 땅, 다리가 하늘)
+    function drawKeeperHandstand(t, team, kx, o) {
+      const SKIN = "#f1c27d", G = "#f4f4f4";
+      const lean = o.lean || 0;
+      const lift = o.y || 0;
+      const x = Math.round(kx) + (keeper.moving ? (Math.sin(t * 14) > 0 ? 1 : -1) : 0);
+      const bx = x + lean;                           // 몸통 (페이크면 기울어짐)
+      const wobble = Math.round(Math.sin(t * 4) * 2); // 균형 잡느라 흔들흔들
+      const legSpread = o.spread ? 9 : 2 + Math.round(Math.abs(Math.sin(t * 3)) * 2);
+
+      // 손 (땅)
+      const hw = o.crouch ? 10 : 7;
+      rect(x - hw - 3, 118 + lift, 6, 5, G);
+      rect(x + hw - 3, 118 + lift, 6, 5, G);
+      rect(x - hw - 2, 106 + lift, 4, 12, team.color); // 팔
+      rect(x + hw - 2, 106 + lift, 4, 12, team.color);
+      // 머리 (거꾸로, 머리카락이 아래)
+      disc(bx, 106 + lift, 7, SKIN);
+      rect(bx - 7, 111 + lift, 15, 3, "#3a2412");
+      rect(bx - 3, 107 + lift, 2, 2, "#111");        // 눈
+      rect(bx + 2, 107 + lift, 2, 2, "#111");
+      rect(bx - 2, 102 + lift, 4, 1, "#8a3a2a");     // 입 (거꾸로 웃음)
+      // 몸통 (거꾸로)
+      rect(bx - 9 + wobble, 85 + lift, 18, 15, team.color);
+      rect(bx - 1 + wobble, 89 + lift, 2, 7, "#fff");
+      rect(bx - 8 + wobble, 79 + lift, 16, 6, "#1b1b2a"); // 바지
+      // 다리 (하늘로)
+      const lx = bx + wobble;
+      rect(lx - 6 - legSpread, 66 + lift, 4, 13, SKIN);
+      rect(lx + 2 + legSpread, 66 + lift, 4, 13, SKIN);
+      rect(lx - 6 - legSpread, 66 + lift, 4, 5, team.color);
+      rect(lx + 2 + legSpread, 66 + lift, 4, 5, team.color);
+      rect(lx - 7 - legSpread, 62 + lift, 5, 4, "#222");
+      rect(lx + 2 + legSpread, 62 + lift, 5, 4, "#222");
+      if (o.flail || o.wavy) {                       // 다리 버둥
+        const f = Math.sin(t * 20) > 0 ? 2 : -2;
+        rect(lx - 7 - legSpread + f, 60 + lift, 5, 2, "#222");
+      }
+    }
+
+    // 몸이 옆으로 누운 자세 (다이빙/슬라이딩 공용). d = 머리가 향하는 쪽
+    function drawKeeperFlat(x, y, d, team, swish) {
+      const SKIN = "#f1c27d";
+      const r = (lx, ly, w, h, c) => rect(d > 0 ? x + lx : x - lx - w, y + ly, w, h, c);
+      r(-38, -3, 5, 5, "#222");  r(-38, 1, 5, 5, "#222");   // 신발
+      r(-34, -2, 5, 3, team.color); r(-34, 2, 5, 3, team.color); // 양말
+      r(-29, -2, 10, 3, SKIN); r(-29, 2, 10, 3, SKIN);      // 다리
+      r(-19, -4, 8, 9, "#1b1b2a");                          // 바지
+      r(-11, -5, 16, 10, team.color);                       // 몸
+      r(8, -7, 18, 3, team.color);                          // 쭉 뻗은 팔
+      r(8, -3, 16, 3, team.color);
+      r(26, -9, 6, 6, "#f4f4f4");                           // 장갑
+      r(24, -4, 5, 5, "#f4f4f4");
+      disc(d > 0 ? x + 11 : x - 11, y - 1, 6, SKIN);        // 머리
+      r(6, -8, 10, 3, "#3a2412");                           // 머리카락
+      r(13, -2, 1, 1, "#111");                              // 눈
+      if (swish) {                                          // 휙 선
+        b.globalAlpha = 0.6;
+        r(-52, -6, 12, 1, "#fff"); r(-56, 0, 16, 1, "#fff"); r(-50, 5, 10, 1, "#fff");
+        b.globalAlpha = 1;
+      }
+    }
+
+    // 🐟 다이빙
+    function drawKeeperDive(t, team) {
+      const d = keeper.diveDir;
+      const e = now - keeper.stateT0 - DIVE_WINDUP;
+      if (e < 0) { drawKeeperPose(t, team, keeper.x, { crouch: true, lean: d * 3 }, false); return; } // 준비동작
+      const airY = keeper.diveHigh ? 70 : 106;
+      let y;
+      if (e < DIVE_TIME) y = 92 + (airY - 92) * (e / DIVE_TIME);
+      else if (e < DIVE_TIME + DIVE_FALL) y = airY + (115 - airY) * ((e - DIVE_TIME) / DIVE_FALL) ** 3;
+      else y = 115;
+      const x = Math.round(keeper.x);
+      if (e >= DIVE_TIME + DIVE_FALL) rect(x - 36, 121, 72, 2, "rgba(0,0,0,0.25)"); // 그림자
+      drawKeeperFlat(x, Math.round(y), d, team, e < DIVE_TIME);
+    }
+
+    // 🛝 슬라이딩 (발부터 쭉 미끄러짐 + 잔디 튐)
+    function drawKeeperSlide(t, team) {
+      const d = keeper.diveDir;
+      const e = now - keeper.stateT0;
+      const x = Math.round(keeper.x);
+      rect(x - 36, 121, 72, 2, "rgba(0,0,0,0.25)");
+      drawKeeperFlat(x, 116, -d, team, false);               // 머리가 뒤, 발이 앞
+      if (e < SLIDE_TIME + 0.15) {                            // 잔디 파편
+        for (let i = 0; i < 6; i++) {
+          const px = x - d * (20 + i * 5) + Math.round(Math.sin(i * 7 + t * 20) * 2);
+          const py = 119 - ((i * 3 + Math.floor(t * 30)) % 7);
+          rect(px, py, 2, 2, i % 2 ? "#6fcf5f" : "#3f8f3a");
+        }
+      }
+    }
+
+    // 🍌 바나나 밟고 벌러덩 (누워서 다리 버둥버둥)
+    function drawKeeperFallen(t, team) {
+      const x = Math.round(keeper.x), g = 122;        // g = 땅 높이
+      const kick = Math.sin(t * 14) > 0 ? 2 : 0;      // 다리 버둥
+      rect(x - 22, g - 1, 44, 2, "rgba(0,0,0,0.25)"); // 그림자
+      disc(x - 16, g - 6, 7, "#f1c27d");              // 머리
+      rect(x - 22, g - 12, 13, 3, "#3a2412");         // 머리카락
+      rect(x - 18, g - 7, 1, 1, "#111"); rect(x - 14, g - 7, 1, 1, "#111"); // 눈 @_@
+      rect(x - 9, g - 10, 16, 9, team.color);         // 몸
+      rect(x + 7, g - 9, 8, 7, "#1b1b2a");            // 바지
+      rect(x + 15, g - 14 - kick, 4, 10, "#f1c27d");  // 다리 (하늘로)
+      rect(x + 20, g - 16 + kick, 4, 12, "#f1c27d");
+      rect(x + 14, g - 18 - kick, 6, 4, "#222");      // 신발
+      rect(x + 19, g - 20 + kick, 6, 4, "#222");
+      rect(x - 6, g - 16 + kick, 4, 7, team.color);   // 팔 버둥
+      rect(x - 7, g - 19 + kick, 5, 4, "#f4f4f4");    // 장갑
+    }
+
+    function drawKicker(t, team, px = kicker.x, py = kicker.y) {
+      const walking = kicker.moving;
+      const running = phase === "runup";
+      const legSpeed = running ? 20 : 14;
+      const bob = walking ? (Math.sin(t * legSpeed) > 0 ? -1 : 0) : Math.round(Math.sin(t * 2.5));
+      let x = Math.round(px), f = Math.round(py), y = bob;
+      const SKIN = "#f1c27d";
+
+      // 도발 중 동작
+      const taunting = now < kicker.tauntUntil && phase === "ready";
+      const tp = taunting ? (now - kicker.tauntStart) / TAUNT_TIME : 0;  // 도발 진행도 0→1
+      let armsUp = false;
+      let hip = 0, armShift = 0, armL = 0, armR = 0, tuck = 0;
+      if (taunting) {
+        const type = kicker.tauntType;
+        if (type === 0) {                                      // 엉덩이 흔들기 춤
+          hip = Math.round(Math.sin(t * 14) * 4);
+          armsUp = Math.sin(t * 7) > 0;
+        } else if (type === 1) {                               // 두 팔 번쩍
+          armsUp = true;
+          y += Math.sin(t * 16) > 0 ? -1 : 0;
+        } else if (type === 2) {                               // 방방 뛰기
+          f -= Math.round(Math.abs(Math.sin(t * 10)) * 6);
+          armsUp = true;
+        } else if (type === 3) {                               // 드러눕기
+          drawLying(x, f - 10, team, t);                       // 안내바에 안 가리게 살짝 위에
+          return;
+        } else if (type === 4) {                               // 슈퍼 점프 (한 번 크게)
+          f -= Math.round(Math.sin(Math.PI * Math.min(1, tp * 1.4)) * 30);
+          tuck = tp < 0.7 ? 4 : 0;                             // 공중에서 다리 접기
+          armsUp = true;
+        } else if (type === 5) {                               // 플로스 막춤
+          const sw = Math.sin(t * 12) > 0 ? 1 : -1;
+          hip = sw * 4;                                        // 엉덩이는 반대로
+          armShift = -sw * 6;                                  // 팔은 같이 휙휙
+        } else {                                               // 로봇춤 (뚝뚝 끊기게)
+          const beat = Math.floor(t * 4) % 4;
+          armL = [0, -10, 0, 4][beat];
+          armR = [4, 0, -10, 0][beat];
+          hip = [0, 2, 0, -2][beat];
+          y += beat % 2 ? -1 : 0;
+        }
+      }
+
+      // 걸을 때 다리 번갈아 들기
+      const lift = walking ? (Math.sin(t * legSpeed) > 0 ? 1 : -1) : 0;
+      let lL = lift > 0 ? 3 : 0, lR = lift < 0 ? 3 : 0;
+      // 차는 순간: 주발을 높이 들어올림
+      if (now < kicker.kickUntil) {
+        if (kicker.foot === "R") lR = 7; else lL = 7;
+      }
+
+      // 하체 (발 → 위로)
+      // 뒷모습이라 화면 왼쪽 = 왼발, 오른쪽 = 오른발. 주발 축구화는 금색!
+      lL += tuck; lR += tuck;
+      const hx = x + hip;                             // 하체 위치 (춤출 때 엉덩이만 따로 움직임)
+      rect(hx - 10, f - 4 - lL, 8, 4, kicker.foot === "L" ? "#e8c547" : "#222"); // 왼발
+      rect(hx + 2, f - 4 - lR, 8, 4, kicker.foot === "R" ? "#e8c547" : "#222");  // 오른발
+      rect(hx - 9, f - 12 - lL, 6, 8, team.color);    // 양말
+      rect(hx + 3, f - 12 - lR, 6, 8, team.color);
+      rect(hx - 9, f - 18, 6, Math.max(0, 6 - lL), SKIN); // 다리
+      rect(hx + 3, f - 18, 6, Math.max(0, 6 - lR), SKIN);
+      rect(hx - 11, f - 26, 22, 9, "#141414");        // 바지
+
+      // 상체
+      const top = f - 46 + y;                         // 어깨 높이
+      rect(x - 12, top, 24, 21, team.color);          // 유니폼
+      rect(x - 12, top, 24, 2, "rgba(255,255,255,0.3)");
+      if (armsUp) {                                   // 팔 위로 (도발)
+        const wave = Math.sin(t * 18) > 0 ? 1 : 0;
+        rect(x - 17 - wave, top - 12, 5, 13, team.color);
+        rect(x + 12 + wave, top - 12, 5, 13, team.color);
+        rect(x - 17 - wave, top - 16, 5, 4, SKIN);
+        rect(x + 12 + wave, top - 16, 5, 4, SKIN);
+      } else {
+        const aL = x - 17 + armShift, aR = x + 12 + armShift;
+        rect(aL, top + 1 + armL, 5, 12, team.color);  // 왼팔
+        rect(aR, top + 1 + armR, 5, 12, team.color);  // 오른팔
+        rect(aL, top + 13 + armL, 5, 4, SKIN);        // 손
+        rect(aR, top + 13 + armR, 5, 4, SKIN);
+      }
+      // 등번호 7
+      rect(x - 4, top + 5, 9, 2, "#fff");
+      rect(x + 3, top + 7, 2, 3, "#fff");
+      rect(x + 2, top + 10, 2, 3, "#fff");
+      rect(x + 1, top + 13, 2, 4, "#fff");
+
+      // 머리 (살짝 대두)
+      rect(x - 3, top - 3, 6, 3, "#e0ac69");          // 목
+      rect(x - 12, top - 13, 3, 5, SKIN);             // 귀
+      rect(x + 9, top - 13, 3, 5, SKIN);
+      disc(x, top - 13, 10, "#5a3a1e");               // 뒷머리
+      disc(x - 3, top - 17, 4, "#6e4826");            // 하이라이트
+    }
+
+    // 😴 드러눕기: 옆으로 누워서 팔베개 + 다리 까딱까딱
+    function drawLying(x, f, team, t) {
+      const SKIN = "#f1c27d";
+      const tap = Math.sin(t * 8) > 0 ? 2 : 0;          // 위쪽 다리 까딱
+      rect(x - 24, f - 3, 50, 3, "rgba(0,0,0,0.25)");   // 그림자
+      // 다리 (오른쪽으로 쭉)
+      rect(x + 9, f - 9, 12, 5, SKIN);                  // 아래 다리
+      rect(x + 19, f - 9, 6, 5, team.color);            // 양말
+      rect(x + 25, f - 10, 5, 6, "#222");               // 축구화
+      rect(x + 9, f - 14 - tap, 12, 4, SKIN);           // 위 다리 (까딱)
+      rect(x + 19, f - 14 - tap, 6, 4, team.color);
+      rect(x + 25, f - 15 - tap, 5, 5, kicker.foot === "R" ? "#e8c547" : "#222");
+      rect(x + 1, f - 15, 10, 11, "#141414");           // 바지
+      // 몸통
+      rect(x - 13, f - 17, 16, 13, team.color);
+      rect(x - 13, f - 17, 16, 2, "rgba(255,255,255,0.3)");
+      // 팔베개
+      rect(x - 22, f - 22, 5, 18, team.color);          // 팔 (세운 팔)
+      rect(x - 22, f - 26, 5, 4, SKIN);                 // 손 (머리 받침)
+      // 머리
+      disc(x - 15, f - 25, 8, "#5a3a1e");
+      rect(x - 9, f - 27, 3, 4, SKIN);                  // 귀
+    }
+
+    // 순간이동 잔상 + 휙 하는 선
+    function drawTeleportFx(t) {
+      if (!ghost || now > ghost.until) return;
+      const left = (ghost.until - now) / 0.25;        // 1 → 0
+      b.globalAlpha = 0.4 * left;
+      drawKicker(t, kickerTeam, ghost.x, ghost.y);
+      b.globalAlpha = 0.7 * left;
+      const x1 = Math.min(ghost.x, kicker.x), x2 = Math.max(ghost.x, kicker.x);
+      for (const dy of [-50, -38, -26, -14]) {
+        rect(x1 + 14, kicker.y + dy, x2 - x1 - 28, 1, "#ffffff");
+      }
+      b.globalAlpha = 1;
+    }
+
+    function drawBall() {
+      if (phase === "ready" || phase === "runup" || phase === "pause" || phase === "kick") {
+        rect(BALL_HOME.x - 5, BALL_HOME.y + 4, 11, 2, "rgba(0,0,0,0.3)"); // 그림자
+      } else if (phase === "flight" && ball.from) {
+        // 날아가는 중 그림자: 땅에서 공 아래를 따라감 (높이감)
+        const p = Math.min(1, (now - ball.t0) / ball.dur);
+        const gy = 155 + (124 - 155) * p;
+        rect(ball.x - 3, gy, 7, 1, "rgba(0,0,0,0.3)");
+      }
+      // 칩슛 꼬리
+      if (ball.trail && phase !== "ready") {
+        const RAINBOW = ["#ff4d4d", "#ffa64d", "#ffe94d", "#4dff88", "#4dc3ff", "#a64dff"];
+        ball.trail.forEach((pt, i) => {
+          b.globalAlpha = (i / ball.trail.length) * (ball.crazy ? 0.9 : 0.5);
+          disc(pt.x, pt.y, ball.crazy ? 2 : 1, ball.crazy ? RAINBOW[i % 6] : "#ffe9a0");
+        });
+        b.globalAlpha = 1;
+      }
+      // 일반슛 잔상 (빠르게 날아가는 느낌)
+      if (phase === "flight" && !ball.chip && !ball.curve && !ball.crazy) {
+        ghostTrail.push({ x: ball.x, y: ball.y, r: ball.r });
+        if (ghostTrail.length > 4) ghostTrail.shift();
+        ghostTrail.forEach((g, i) => { b.globalAlpha = 0.12 + i * 0.06; disc(g.x, g.y, g.r, "#ffffff"); });
+        b.globalAlpha = 1;
+      } else if (phase !== "flight") ghostTrail.length = 0;
+
+      // 공: 흰 바탕 + 아래쪽 음영 + 날아갈 땐 무늬가 빙글빙글
+      const r = ball.r;
+      disc(ball.x, ball.y, r, "#fafafa");
+      rect(ball.x - r + 1, ball.y + r - 1, r * 2 - 1, 1, "#cfd6e0");               // 아래 음영
+      rect(ball.x - 1, ball.y - r, 1, 1, "#ffffff");                                // 위쪽 반짝
+      const spin = phase === "flight" && ball.from ? (now - ball.t0) * (ball.chip ? 9 : 26) : 0;
+      if (r >= 3) {
+        for (const off of [0, Math.PI]) {
+          rect(Math.round(ball.x + Math.cos(spin + off) * (r - 2)), Math.round(ball.y + Math.sin(spin + off) * (r - 2)), 2, 2, "#333a48");
+        }
+      } else {
+        rect(Math.round(ball.x + Math.cos(spin)), Math.round(ball.y + Math.sin(spin)), 1, 1, "#333a48");
+      }
+    }
+    const ghostTrail = [];
+
+    // =============================================
+    //  📺 UI (글씨는 큰 화면에 선명하게)
+    // =============================================
+    // =============================================
+    //  🔤 내장 픽셀 폰트 (인터넷 없이도 도트 글씨) — 5x7 칸짜리 글자
+    // =============================================
+    //  출시용: 외부 폰트(구글 폰트)를 안 불러와도 되게 직접 그림
+    const GLYPHS = {
+      "A":["01110","10001","10001","11111","10001","10001","10001"], "B":["11110","10001","10001","11110","10001","10001","11110"],
+      "C":["01110","10001","10000","10000","10000","10001","01110"], "D":["11110","10001","10001","10001","10001","10001","11110"],
+      "E":["11111","10000","10000","11110","10000","10000","11111"], "F":["11111","10000","10000","11110","10000","10000","10000"],
+      "G":["01110","10001","10000","10111","10001","10001","01111"], "H":["10001","10001","10001","11111","10001","10001","10001"],
+      "I":["01110","00100","00100","00100","00100","00100","01110"], "J":["00111","00010","00010","00010","00010","10010","01100"],
+      "K":["10001","10010","10100","11000","10100","10010","10001"], "L":["10000","10000","10000","10000","10000","10000","11111"],
+      "M":["10001","11011","10101","10101","10001","10001","10001"], "N":["10001","11001","10101","10011","10001","10001","10001"],
+      "O":["01110","10001","10001","10001","10001","10001","01110"], "P":["11110","10001","10001","11110","10000","10000","10000"],
+      "Q":["01110","10001","10001","10001","10101","10010","01101"], "R":["11110","10001","10001","11110","10100","10010","10001"],
+      "S":["01111","10000","10000","01110","00001","00001","11110"], "T":["11111","00100","00100","00100","00100","00100","00100"],
+      "U":["10001","10001","10001","10001","10001","10001","01110"], "V":["10001","10001","10001","10001","10001","01010","00100"],
+      "W":["10001","10001","10001","10101","10101","10101","01010"], "X":["10001","10001","01010","00100","01010","10001","10001"],
+      "Y":["10001","10001","01010","00100","00100","00100","00100"], "Z":["11111","00001","00010","00100","01000","10000","11111"],
+      "0":["01110","10001","10011","10101","11001","10001","01110"], "1":["00100","01100","00100","00100","00100","00100","01110"],
+      "2":["01110","10001","00001","00010","00100","01000","11111"], "3":["11110","00001","00001","01110","00001","00001","11110"],
+      "4":["00010","00110","01010","10010","11111","00010","00010"], "5":["11111","10000","11110","00001","00001","10001","01110"],
+      "6":["00110","01000","10000","11110","10001","10001","01110"], "7":["11111","00001","00010","00100","01000","01000","01000"],
+      "8":["01110","10001","10001","01110","10001","10001","01110"], "9":["01110","10001","10001","01111","00001","00010","01100"],
+      "!":["00100","00100","00100","00100","00100","00000","00100"], "-":["00000","00000","00000","11111","00000","00000","00000"],
+      "/":["00001","00010","00010","00100","01000","01000","10000"], "?":["01110","10001","00001","00010","00100","00000","00100"],
+      ".":["00000","00000","00000","00000","00000","01100","01100"], ":":["00000","01100","01100","00000","01100","01100","00000"],
+      " ":["00000","00000","00000","00000","00000","00000","00000"], "*":["00000","00100","10101","01110","10101","00100","00000"],
+      "'":["00100","00100","00000","00000","00000","00000","00000"], ",":["00000","00000","00000","00000","00110","00100","01000"],
+    };
+    // 글씨 쓰기: (글자, x, 위쪽 y, 칸 크기, 색, 정렬, 테두리 두께)
+    function ptext(str, x, y, px, color, align = "left", outline = 0, target = ctx) {
+      const ctx = target;                                // 큰 화면(ctx) 또는 작은 도화지(b)에 쓸 수 있음
+      str = String(str).toUpperCase();
+      const w = str.length * 6 * px - px;
+      let sx = align === "center" ? x - w / 2 : align === "right" ? x - w : x;
+      sx = Math.round(sx); y = Math.round(y);
+      const cells = [];
+      [...str].forEach((ch, i) => {
+        const g = GLYPHS[ch] || GLYPHS["?"];
+        for (let r = 0; r < 7; r++) for (let c = 0; c < 5; c++) {
+          if (g[r][c] === "1") cells.push([sx + (i * 6 + c) * px, y + r * px]);
+        }
+      });
+      if (outline) {
+        ctx.fillStyle = "#000";
+        for (const [cx, cy] of cells) ctx.fillRect(cx - outline, cy - outline, px + outline * 2, px + outline * 2);
+      }
+      ctx.fillStyle = color;
+      for (const [cx, cy] of cells) ctx.fillRect(cx, cy, px, px);
+      return w;
+    }
+
+
+    // UI 패널: 둥근 모서리 + 그라데이션 + 그림자 + 위쪽 금색 포인트 (모든 패널 디자인 통일)
+    function rrPath(x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+    }
+    function panel(x, y, w, h) {
+      ctx.save();
+      ctx.shadowColor = "rgba(0,0,0,0.55)"; ctx.shadowBlur = 14; ctx.shadowOffsetY = 4;
+      const g = ctx.createLinearGradient(0, y, 0, y + h);
+      g.addColorStop(0, "rgba(30,40,86,0.95)"); g.addColorStop(1, "rgba(10,14,36,0.95)");
+      rrPath(x, y, w, h, 10); ctx.fillStyle = g; ctx.fill();
+      ctx.restore();
+      rrPath(x + 1, y + 1, w - 2, h - 2, 9);
+      ctx.strokeStyle = "rgba(150,170,230,0.45)"; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = "#e8c547";
+      ctx.fillRect(x + 14, y + 1, w - 28, 2);
+    }
+
+    // 라운드 결과 표시 (지금은 다 비어있음)
+    // 기록: true = 골, false = 실패 (차는 순서대로 쌓임)
+    const results = { P1: [], P2: [] };
+    const score = { P1: 0, P2: 0 };
+
+    function recordShot(goal) {
+      results[kickerId].push(goal);
+      if (goal) score[kickerId]++;
+    }
+
+    function drawScoreboard() {
+      panel(18, 18, 290, 120);
+      ptext("SCORE", 163, 30, 2, "#e8c547", "center");
+      ptext(`P1 ${score.P1}-${score.P2} P2`, 163, 56, 3, "#fff", "center");
+
+      // 라운드 기록 ●(골) ✕(실패) ○(아직)
+      ["P1", "P2"].forEach((p, row) => {
+        const cy = 98 + row * 22;
+        ptext(p === "P1" ? P1.name : P2.name, 44, cy - 7, 2, row === 0 ? P1.color : P2.color);
+        if (p === kickerId && phase !== "result") {          // 지금 차는 사람 표시 ▶
+          ctx.fillStyle = "#e8c547";
+          ctx.beginPath(); ctx.moveTo(28, cy - 6); ctx.lineTo(36, cy); ctx.lineTo(28, cy + 6); ctx.closePath(); ctx.fill();
+        }
+        const shots = isSuddenDeath() ? results[p].slice(REG_KICKS).slice(-5) : results[p].slice(0, 5); // 정규 5개 / 서든데스
+        for (let i = 0; i < 5; i++) {
+          const x = 100 + i * 32, r = shots[i];
+          ctx.beginPath();
+          ctx.arc(x, cy, 7, 0, Math.PI * 2);
+          if (r === true) { ctx.fillStyle = "#3fd16b"; ctx.fill(); }
+          ctx.strokeStyle = r === false ? "#ff5a4d" : "#8892b8";
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          if (r === false) {                                 // ✕
+            ctx.beginPath();
+            ctx.moveTo(x - 4, cy - 4); ctx.lineTo(x + 4, cy + 4);
+            ctx.moveTo(x + 4, cy - 4); ctx.lineTo(x - 4, cy + 4);
+            ctx.stroke();
+          }
+        }
+      });
+    }
+
+    function drawTimer(t) {
+      const left = shotClockLeft();
+      const urgent = left <= 5 && clockRunning();
+      panel(300, 18, 360, 56);
+      const sd = isSuddenDeath();
+      ptext(roundLabel(), 320, sd ? 39 : 36, sd ? 2 : 3, sd ? "#ff8f85" : "#fff");
+      ctx.fillStyle = "#e8c547";
+      ctx.fillRect(570, 32, 3, 30);
+      // 5초 남으면 빨갛게 깜빡
+      ptext(String(left).padStart(2, "0"), 590, 32, 4, urgent ? (Math.floor(t * 4) % 2 ? "#ff5a4d" : "#ffffff") : "#e8c547");
+    }
+
+    function drawBoardText() {
+      if (now >= goalFlashUntil) return;                     // 평소엔 글씨 없음
+      for (let i = 1; i < 5; i++) {                          // 키커 뒤(0번 칸)는 비워둠
+        ptext(flashKind === "save" ? "SAVE!" : "GOAL!", i * 192 + 96, 112 * SCALE + 9, 2, "#fff", "center");
+      }
+    }
+
+    // 머리 위 말풍선 (멈칫!, 아직 없는 효과 키 등)
+    // 머리 위 말풍선 (톡 튀어나오는 애니메이션 + 꼬리)
+    function drawEffectPopups() {
+      const spots = {
+        P1: [Math.round(kicker.x) * SCALE, (kicker.y - kOff(92)) * SCALE],
+        P2: [Math.round(keeper.x) * SCALE, 36 * SCALE],
+      };
+      for (const p of ["P1", "P2"]) {
+        const pop = effectPopup[p];
+        if (!pop || now > pop.until) continue;
+        const age = now - (pop.until - pop.sec);
+        const sc = age < 0.08 ? 0.6 + age / 0.08 * 0.55 : age < 0.16 ? 1.15 - (age - 0.08) / 0.08 * 0.15 : 1; // 톡!
+        const fade = Math.min(1, (pop.until - now) / 0.25);
+        let [x, y] = spots[p];
+        ctx.save();
+        ctx.font = "bold 17px sans-serif";
+        const w = ctx.measureText(pop.text).width + 24, h = 32;
+        x = Math.max(w / 2 + 8, Math.min(952 - w / 2, x));    // 화면 밖으로 안 나가게
+        ctx.globalAlpha = fade;
+        ctx.translate(x, y);
+        ctx.scale(sc, sc);
+        roundRect(-w / 2, -h, w, h, 12, "#ffffff");
+        ctx.beginPath();                                       // 꼬리
+        ctx.moveTo(-7, 0); ctx.lineTo(7, 0); ctx.lineTo(0, 9); ctx.closePath();
+        ctx.fill();
+        ctx.textAlign = "center";
+        ctx.fillStyle = "#1c2340";
+        ctx.fillText(pop.text, 0, -10);
+        ctx.restore();
+      }
+    }
+
+    // 검은 테두리 글씨
+    function outlined(text, x, y, color, width = 5) {
+      ctx.strokeStyle = "#000";
+      ctx.lineWidth = width;
+      ctx.strokeText(text, x, y);
+      ctx.fillStyle = color;
+      ctx.fillText(text, x, y);
+    }
+
+    // 결과 (GOAL! / SAVE!) 크게
+    function drawResult() {
+      if (phase !== "result") return;
+      const since = Math.max(0, now - (resultUntil - 2.2));                  // 결과 뜬 지 몇 초
+      const pop = 1 + Math.max(0, 0.3 - since) * 2;  // 처음에 살짝 커졌다 작아짐
+      ctx.save();
+      ctx.translate(480, 300);
+      ctx.scale(pop, pop);
+      ptext(resultText, 0, -28, 8, resultText === "GOAL!" ? "#e8c547" : resultText === "MISS!" ? "#bbbbbb" : "#7fd3ff", "center", 3);
+      ctx.restore();
+    }
+
+    // 조작 안내 (테스트용)
+    // H 키로 안내 숨기기/보이기
+    let showHelp = true;
+
+    const KEY_LABEL = {
+      KeyW: "W", KeyA: "A", KeyS: "S", KeyD: "D", KeyU: "U", KeyI: "I", KeyO: "O", KeyJ: "J", KeyK: "K", KeyL: "L",
+      ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→",
+      Insert: "Ins", Home: "Home", PageUp: "PgUp", Delete: "Del", End: "End", PageDown: "PgDn",
+    };
+    const L = (code) => KEY_LABEL[code] || code;
+
+    // 게임 중 아래 안내: 짧게. 자세한 건 H
+    // 오른쪽 위 작은 안내 (아래는 중계 자막 자리)
+    function drawHelp() {
+      if (!showHelp) return;
+      ctx.textAlign = "right";
+      ctx.font = "bold 12px sans-serif";
+      ctx.fillStyle = "rgba(255,255,255,0.55)";
+      ctx.fillText("` 조작법 · Esc 일시정지", 950, 530);
+    }
+
+    function drawMuteIcon() {
+      if (!sfx.muted) return;
+      ctx.textAlign = "right";
+      ctx.font = "bold 16px sans-serif";
+      ctx.fillStyle = "#fff";
+      ctx.fillText("🔇 음소거", 945, 530);
+    }
+
+    function drawRoleTags() {
+      if (phase === "result") return;                 // 결과 나올 땐 이름표 숨겨서 깔끔하게
+      ctx.textAlign = "center";
+      ctx.font = "bold 18px sans-serif";
+      tag(`${kickerTeam.name} · ${kicker.foot}`, Math.round(kicker.x) * SCALE, (kicker.y - kOff(76)) * SCALE, kickerTeam.color);
+      // 주발 바꾼 직후 잠깐 크게 알려주기
+      if (now < footFlashUntil) {
+        ctx.font = "bold 22px sans-serif";
+        const msg = kicker.foot === "R" ? "오른발!" : "왼발!";
+        const fx = Math.round(kicker.x) * SCALE, fy = (kicker.y - kOff(88)) * SCALE;
+        ctx.strokeStyle = "#000";
+        ctx.lineWidth = 5;
+        ctx.strokeText(msg, fx, fy);                  // 검은 테두리 (잘 보이게)
+        ctx.fillStyle = "#e8c547";
+        ctx.fillText(msg, fx, fy);
+      }
+      tag(keeperTeam.name, Math.round(keeper.x) * SCALE, 47 * SCALE, keeperTeam.color);
+    }
+
+    function tag(text, x, y, color) {
+      const w = ctx.measureText(text).width + 20;
+      ctx.fillStyle = color;
+      ctx.fillRect(x - w / 2, y - 22, w, 30);
+      ctx.fillStyle = "#fff";
+      ctx.fillText(text, x, y);
+    }
+
+    // =============================================
+    //  ✨ 게임필 (Juice): 히트스톱 · 화면 흔들림 · 슬로모션 · 파티클 · 관중
+    // =============================================
+    //  게임 개발 꿀팁 반영:
+    //  - 고정 타임스텝(1/60초): 모니터 주사율(60/144Hz)이 달라도 판정이 똑같음
+    //  - 히트스톱: 골/선방 순간 0.1초 멈춤 → "쾅" 하는 무게감
+    //  - 트라우마 흔들림: 세기를 제곱해서 약한 건 살짝, 센 건 확 흔들림
+    //  - 슬로모션은 아껴서: 승부가 갈리는 킥에서만
+    //  - 파티클은 미리 만들어둔 걸 재사용(풀링) → 렉 방지
+    const STEP = 1 / 60;
+    let timeScale = 1;          // 1 = 정상, 0.35 = 슬로모션
+    let hitStop = 0;            // 남은 정지 시간 (실제 시간 기준)
+    let trauma = 0;             // 0~1 화면 흔들림 세기
+
+    const addTrauma = (v) => { trauma = Math.min(1, trauma + v); };
+    const freeze = (sec) => { hitStop = Math.max(hitStop, sec); };
+
+    // ---------- 파티클 (풀링) ----------
+    const MAX_PARTS = 220;
+    const parts = Array.from({ length: MAX_PARTS }, () => ({ alive: false }));
+    function spawn(x, y, vx, vy, life, color, size = 1, grav = 120) {
+      const p = parts.find((q) => !q.alive);
+      if (!p) return;
+      Object.assign(p, { alive: true, x, y, vx, vy, life, max: life, color, size, grav });
+    }
+    const FX = {
+      confetti(x, y, colors) {
+        for (let i = 0; i < 46; i++) {
+          spawn(x + rand(-10, 10), y + rand(-6, 6), rand(-90, 90), rand(-140, -40), rand(0.9, 1.6),
+                colors[i % colors.length], Math.random() < 0.3 ? 2 : 1, 160);
+        }
+      },
+      sparks(x, y) {                                    // 장갑에 맞는 순간 번쩍
+        for (let i = 0; i < 18; i++) {
+          const a = (i / 18) * Math.PI * 2;
+          spawn(x, y, Math.cos(a) * rand(60, 120), Math.sin(a) * rand(60, 120), rand(0.25, 0.45),
+                i % 2 ? "#ffffff" : "#ffe94d", 1, 0);
+        }
+      },
+      dust(x, y, dir = 0) {                             // 착지/슬라이딩 먼지
+        for (let i = 0; i < 12; i++) {
+          spawn(x + rand(-12, 12), y, rand(-40, 40) - dir * 30, rand(-35, -5), rand(0.3, 0.6),
+                Math.random() < 0.5 ? "#c9d9b0" : "#8fbf6a", 1, 60);
+        }
+      },
+      grass(x, y) {                                     // 킥할 때 잔디 튐
+        for (let i = 0; i < 8; i++) {
+          spawn(x + rand(-3, 3), y, rand(-30, 30), rand(-70, -30), rand(0.3, 0.5),
+                Math.random() < 0.5 ? "#6fcf5f" : "#3f8f3a", 1, 260);
+        }
+      },
+    };
+    function updateParticles(dt) {
+      for (const p of parts) {
+        if (!p.alive) continue;
+        p.life -= dt;
+        if (p.life <= 0) { p.alive = false; continue; }
+        p.vy += p.grav * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+      }
+    }
+    function drawParticles() {
+      for (const p of parts) {
+        if (!p.alive) continue;
+        b.globalAlpha = Math.min(1, p.life / p.max * 2);
+        rect(p.x, p.y, p.size, p.size, p.color);
+      }
+      b.globalAlpha = 1;
+    }
+
+    // ---------- 관중 리액션 ----------
+    let crowdMood = { kind: "idle", until: 0 };      // cheer(환호) / ooh(머리 감싸기)
+    const crowdReact = (kind, sec) => { crowdMood = { kind, until: now + sec }; };
+
+    // =============================================
+    //  🎙️ 캐스터 중계 (상황별 멘트, 같은 말 반복 안 하게 셔플)
+    // =============================================
+    //  {K} = 키커 이름, {G} = 키퍼 이름, {W} = 승자 이름
+    const LINES = {
+      kickoff:   ["자, 운명의 승부차기 시작합니다!", "오늘 지는 쪽이 치킨 쏘는 걸로 알고 있습니다 🍗", "양 팀 입장… 근데 둘 다 동네 형들이네요?"],
+      swap:      ["공수 교대! {K} 선수 공 앞에 섭니다", "{K}, 이번엔 차는 쪽! 복수의 시간입니다", "{G} 선수 장갑 끼고 골문으로… 표정 비장합니다"],
+      sudden:    ["서든데스! 이제 한 골에 웃고 웁니다", "연장전 그런 거 없습니다. 바로 서든데스!"],
+      matchPoint:["매치 포인트! 이 한 방에 끝날 수 있습니다", "심장 약하신 분들은 잠깐 눈 감으세요 😵"],
+      runup:     ["{K} 선수 달려갑니다!", "도움닫기 시작! 숨 참으세요", "자 갑니다~!"],
+      pause:     ["어? 멈췄어요! 멈췄어요!", "멈칫! 키퍼 심장 떨어지는 소리 들립니다", "이거 반칙 아니에요? …규칙상 됩니다"],
+      foot:      ["순간이동?! 물리법칙이 퇴근했습니다", "발을 바꿨어요! 양발잡이였나요?"],
+      kTaunt:    ["{K} 도발! 매너는 집에 두고 왔네요", "지금 저 춤… 연습한 거 맞죠?", "관중석에서 야유랑 웃음이 동시에 나옵니다"],
+      gTaunt:    ["{G} 몸을 이상하게 꺾습니다. 뭐죠 저건?", "골대가 갑자기 좁아 보이는 착시!", "{K} 선수 동공지진 오는 게 보입니다"],
+      handstand: ["{G} 물구나무?! 손으로 막겠다는 건가요 발로 막겠다는 건가요", "거꾸로 서도 키퍼는 키퍼입니다"],
+      gFake:     ["{G} 간다! …안 갑니다!", "저 페이크에 제가 속았습니다"],
+      earlyDive: ["어어, {G} 미리 날았어요! 도박입니다!", "벌써 뛰었어요! 운명은 하늘에!"],
+      throwBall: ["아니 저건… 공을 하나 더 가져왔어요?!", "심판! 심판 어디 갔습니까!"],
+      throwBanana:["바나나?! 경기장에 바나나가 왜 있죠? 🍌", "고전 개그 등장! 바나나 껍질입니다"],
+      handshake: ["오… 악수합니다. 스포츠맨십!", "훈훈합니다. 3초 뒤에 다시 원수가 됩니다"],
+      clone:     ["분신술?! 키퍼가 세 명이에요!", "제 눈이 이상한 건가요? 키퍼가 늘었어요 🥷"],
+      timeout:   ["시간 초과! 생각이 너무 많았네요", "15초 다 썼습니다. 공이 먼저 지쳤어요"],
+      crazy:     ["저 공 지금 뭐 하는 거죠?!", "물리엔진 고장났습니다 여러분"],
+
+      goal:      ["골!!! 골망이 찢어질 뻔했습니다!", "들어갑니다! 키퍼는 그냥 구경했네요", "깔끔! 교과서에 실어도 되겠습니다"],
+      goalCorner:["구석에 꽂힙니다! 거미줄 다 걷어냈어요 🕸️", "저긴 신도 못 막습니다!"],
+      goalPanenka:["파넨카!!! 키퍼는 이미 다른 동네에 가 있었죠", "공이 키퍼 머리 위로 산책합니다 🥄"],
+      goalChip:  ["칩슛 성공! 배짱 하나는 국가대표급", "툭 띄워서 쏙! 얄밉게 넣습니다"],
+      goalCurve: ["휘어 들어갑니다! 바나나 킥!", "물리학자들 지금 다 기립했습니다"],
+      goalCrazy: ["이게… 들어가요?! 저도 설명 못 합니다", "공이 춤추다 들어갔습니다 💃"],
+      goalStun:  ["키퍼 쓰러진 사이 골! 이건 좀… 아니 골은 골입니다"],
+      goalWrong: ["{G} 반대로 날았어요! 방향감각 실종!", "키퍼는 저쪽, 공은 이쪽. 서로 갈 길 갔습니다"],
+      saveDive:  ["슈퍼 세이브!!! 하이라이트 확정!", "날았다! 막았다! {G} 오늘 밥값 합니다", "손끝! 손끝으로 쳐냈어요!"],
+      saveCenter:["정면이네요… {G}한테 택배 보낸 줄", "키퍼 품에 쏙. 선물인가요?"],
+      saveChip:  ["칩슛을 읽었습니다! 가만히 있는 것도 실력!", "파넨카 실패… 이건 내일 밈 됩니다"],
+      saveCurve: ["감아찼는데 안 속았어요! 눈썰미 미쳤다"],
+      saveSlide: ["슬라이딩으로 걷어냅니다! 잔디 다 파였어요"],
+      saveSpread:["대자로 뻗어서 막았습니다! 불가사리 키퍼 ⭐"],
+      saveHand:  ["물구나무로 막았어요?! 오늘 서커스 보러 오신 분들 이득"],
+      saveClone: ["분신이 막았어요! …분신 맞죠?"],
+      saveCrazy: ["그 미친 공을 막아요?! 이게 되네"],
+      missOver:  ["하늘로~ 위성 궤도 진입했습니다 🛰️", "크로스바 위로! 관중석 3층에 선물 도착"],
+      missWide:  ["골대를 벗어납니다! 압박에 졌어요", "옆그물… 아니 그냥 옆이네요"],
+      missSpace: ["우주로 날아갔습니다. NASA에 연락하세요 🚀"],
+      streakGoal:["{K} 벌써 3연속 골! 키퍼 멘탈 괜찮나요?"],
+      streakSave:["{G} 2연속 선방! 오늘 철벽 모드 🧱"],
+      winP:      ["{W} 승리! 진 사람은 치킨 쏘세요 🍗", "경기 종료! {W}의 이름을 기억하세요"],
+      winHuman:  ["CPU를 이겼습니다! 인간의 승리! 🎉"],
+      winCPU:    ["CPU 승리… 기계가 세상을 지배합니다 🤖", "졌지만 잘 싸웠… 아니 그냥 졌습니다"],
+    };
+    const bags = {};                                   // 셔플백: 다 쓰기 전엔 같은 말 반복 안 함
+    function pickLine(key) {
+      if (!bags[key] || bags[key].length === 0) bags[key] = [...LINES[key]].sort(() => Math.random() - 0.5);
+      return bags[key].pop();
+    }
+    const caster = { text: "", t0: 0, until: 0, prio: 0 };
+    function say(key, prio = 1) {
+      if (!LINES[key]) return;
+      if (now < caster.until && prio < caster.prio) return;   // 더 중요한 멘트가 나오는 중이면 패스
+      const names = { K: kickerTeam.name, G: keeperTeam.name, W: winnerId ? (winnerId === "P1" ? P1.name : P2.name) : "" };
+      caster.text = pickLine(key).replace(/\{(K|G|W)\}/g, (_, k) => names[k]);
+      caster.t0 = now;
+      caster.until = now + 3.2;
+      caster.prio = prio;
+    }
+    const maybeSay = (key, chance, prio = 1) => { if (Math.random() < chance) say(key, prio); };
+
+    // 아래 중계 자막 (타자 치듯 한 글자씩)
+    function drawCommentary() {
+      if (!caster.text || now > caster.until + 0.4) return;
+      const shown = caster.text.slice(0, Math.floor((now - caster.t0) * 45) + 1);
+      const fade = Math.min(1, (caster.until + 0.4 - now) / 0.4);
+      ctx.save();
+      ctx.globalAlpha = fade;
+      ctx.font = "bold 17px sans-serif";
+      const w = Math.min(820, ctx.measureText(caster.text).width + 80);
+      const x = 480 - w / 2, y = 492;
+      roundRect(x, y, w, 36, 18, "rgba(10,14,35,0.85)");
+      ctx.fillStyle = "#e8c547";
+      ctx.fillRect(x + 14, y + 10, 4, 16);
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#fff";
+      ctx.fillText("🎙️ " + shown, x + 26, y + 24);
+      ctx.restore();
+    }
+
+    function roundRect(x, y, w, h, r, fill) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+      ctx.fillStyle = fill;
+      ctx.fill();
+    }
+
+    // =============================================
+    //  📊 경기 기록 (결과 화면 재미 시상식용)
+    // =============================================
+    const newStats = () => ({ taunts: 0, saves: 0, chipGoals: 0, curveGoals: 0, timeouts: 0, handshakes: 0,
+                              throws: 0, stunned: 0, streakG: 0, streakS: 0, earlyDives: 0 });
+    const stats = { P1: newStats(), P2: newStats() };
+    const resetStats = () => { stats.P1 = newStats(); stats.P2 = newStats(); };
+
+    function awards() {
+      const out = [];
+      for (const id of ["P1", "P2"]) {
+        const s = stats[id], n = id === "P1" ? P1.name : P2.name;
+        if (s.taunts >= 3)     out.push(`🤡 도발 장인 · ${n} (${s.taunts}회) — 매너 어디 감?`);
+        if (s.saves >= 3)      out.push(`🧱 철벽 · ${n} (선방 ${s.saves}회)`);
+        if (s.chipGoals >= 1)  out.push(`🥄 파넨카 장인 · ${n}`);
+        if (s.curveGoals >= 1) out.push(`🍌 바나나킥 장인 · ${n}`);
+        if (s.earlyDives >= 3) out.push(`🎰 도박꾼 · ${n} (미리 다이빙 ${s.earlyDives}회)`);
+        if (s.timeouts >= 1)   out.push(`🐢 생각 많은 사람 · ${n} (시간초과 ${s.timeouts}회)`);
+        if (s.handshakes >= 1) out.push(`🤝 스포츠맨십 상 · ${n}`);
+        if (s.stunned >= 1)    out.push(`🍌 바나나 피해자 · ${n}`);
+      }
+      return out.slice(0, 3);
+    }
+
+    // 이 킥 결과로 경기가 끝날 수 있나? (매치 포인트 / 슬로모션용)
+    function isDecisive() {
+      for (const goal of [true, false]) {
+        results[kickerId].push(goal);
+        if (goal) score[kickerId]++;
+        const end = checkMatchEnd();
+        results[kickerId].pop();
+        if (goal) score[kickerId]--;
+        if (end) return true;
+      }
+      return false;
+    }
+    let decisiveKick = false;
+
+    // =============================================
+    //  💾 저장 (설정 + 1인용 전적) — 브라우저에 저장, 실패해도 게임은 그대로
+    // =============================================
+    const SAVE_KEY = "lastkeeper_v1";
+    const saveData = { muted: false, aiLevel: "normal", win: 0, loss: 0, streak: 0, best: 0 };
+    try { Object.assign(saveData, JSON.parse(localStorage.getItem(SAVE_KEY) || "{}")); } catch (e) {}
+    const persist = () => { try { localStorage.setItem(SAVE_KEY, JSON.stringify(saveData)); } catch (e) {} };
+
+    // =============================================
+    //  🏆 경기 규칙: 각자 5번씩 → 동점이면 서든데스
+    // =============================================
+    //  - 5번 다 안 차도 승부가 결정나면 바로 끝 (예: 3-0인데 상대가 2번밖에 안 남음)
+    //  - 서든데스: 한 번씩 차서 한쪽만 넣으면 끝
+    const REG_KICKS = 5;
+    let matchOver = false, winnerId = null;
+
+    function kicksTaken(id) { return results[id].length; }
+    function isSuddenDeath() { return kicksTaken("P1") >= REG_KICKS && kicksTaken("P2") >= REG_KICKS; }
+
+    function checkMatchEnd() {
+      const n1 = kicksTaken("P1"), n2 = kicksTaken("P2");
+      const s1 = score.P1, s2 = score.P2;
+      if (n1 <= REG_KICKS && n2 <= REG_KICKS) {
+        const left1 = REG_KICKS - n1, left2 = REG_KICKS - n2;
+        if (s1 > s2 + left2) return "P1";
+        if (s2 > s1 + left1) return "P2";
+        if (n1 === REG_KICKS && n2 === REG_KICKS) return null;   // 동점 → 서든데스
+        return null;
+      }
+      if (n1 === n2 && s1 !== s2) return s1 > s2 ? "P1" : "P2";  // 서든데스 한 쌍 끝
+      return null;
+    }
+
+    // 지금 몇 번째 라운드인지 (한 쌍 = 1라운드)
+    function roundLabel() {
+      const pair = Math.floor((kicksTaken("P1") + kicksTaken("P2")) / 2) + 1;
+      return pair <= REG_KICKS ? `ROUND ${pair}/${REG_KICKS}` : `SUDDEN DEATH ${pair - REG_KICKS}`;
+    }
+
+    // ---------- 결과 화면 ----------
+    const OVER_BTN = {
+      again: { x: 270, y: 414, w: 200, h: 54, label: "다시하기 (Enter)", big: true },
+      title: { x: 490, y: 414, w: 200, h: 54, label: "타이틀로 (Esc)" },
+    };
+    let replayCount = 0;
+
+    let overT0 = 0;
+    function endMatch(id) {
+      overT0 = now;
+      matchOver = true;
+      winnerId = id;
+      gameState = "over";
+      aiClear();
+      sfx.whistleEnd();
+      setTimeout(() => sfx.cheer(), 300);
+      if (gameMode === "1p") {
+        const won = id === "P1";
+        say(won ? "winHuman" : "winCPU", 3);
+        saveData.win += won ? 1 : 0;
+        saveData.loss += won ? 0 : 1;
+        saveData.streak = won ? saveData.streak + 1 : 0;
+        saveData.best = Math.max(saveData.best, saveData.streak);
+        persist();
+      } else {
+        say("winP", 3);
+      }
+      FX.confetti(160, 60, [id === "P1" ? P1.color : P2.color, "#e8c547", "#ffffff"]);
+    }
+
+    // 📺 광고 자리: 나중에 광고 SDK(예: H5 Games Ads의 adBreak) 연결하는 곳
+    //   지금은 바로 다음으로 넘어감. 2판에 1번만 나오게 해둠
+    function showAdThen(next) {
+      replayCount++;
+      if (replayCount % 2 === 0) {
+        // 예시) adBreak({ type: "next", name: "replay", afterAd: next });  return;
+      }
+      next();
+    }
+
+    // 결과 화면: 하나씩 순서대로 등장 (제목 → 점수 카운트업 → 킥 기록 → 시상식 → 버튼)
+    function drawGameOver(t) {
+      const e = now - overT0;
+      const ease = (k) => 1 - Math.pow(1 - Math.min(1, Math.max(0, k)), 3);
+      ctx.fillStyle = `rgba(5,8,25,${0.82 * ease(e * 2.5)})`;
+      ctx.fillRect(0, 0, 960, 540);
+      ctx.textAlign = "center";
+
+      const human1p = gameMode === "1p";
+      const title = human1p ? (winnerId === "P1" ? "승리! 🏆" : "패배... 😭") : `${winnerId === "P1" ? P1.name : P2.name} 승리! 🏆`;
+      const bob = Math.round(Math.sin(t * 3) * 4);
+      // 제목: 크게 쾅 → 제자리
+      const k1 = ease((e - 0.1) / 0.35);
+      if (k1 > 0) {
+        ctx.save();
+        ctx.globalAlpha = k1;
+        ctx.translate(480, 125 + bob);
+        const sc = 1.6 - 0.6 * k1;
+        ctx.scale(sc, sc);
+        ctx.font = "900 64px sans-serif";
+        outlined(title, 0, 18, human1p && winnerId !== "P1" ? "#9aa3c7" : "#e8c547", 12);
+        ctx.restore();
+      }
+      // 점수 카운트업
+      const k2 = ease((e - 0.45) / 0.6);
+      if (k2 > 0) {
+        const s1 = Math.round(score.P1 * k2), s2 = Math.round(score.P2 * k2);
+        ctx.save(); ctx.globalAlpha = Math.min(1, k2 * 2);
+        ptext(`${s1} - ${s2}`, 480, 180, 6, "#fff", "center", 3);
+        ctx.restore();
+      }
+      if (isSuddenDeath() && e > 1.0) {
+        ctx.font = "bold 18px sans-serif";
+        ctx.fillStyle = "#ffb3ab";
+        ctx.fillText("서든데스 끝에 결정!", 480, 242);
+      }
+
+      // 킥 기록 줄 (하나씩 톡톡)
+      ["P1", "P2"].forEach((p, row) => {
+        const y = 290 + row * 44;
+        if (e < 0.9) return;
+        ctx.textAlign = "right";
+        ctx.font = "bold 20px sans-serif";
+        ctx.fillStyle = p === "P1" ? P1.color : P2.color;
+        ctx.fillText(p === "P1" ? P1.name : P2.name, 300, y + 7);
+        results[p].forEach((r, i) => {
+          const x = 330 + i * 34;
+          if (x > 860) return;
+          const kd = (e - 1.0 - (i * 2 + row) * 0.06) / 0.15;
+          if (kd <= 0) return;
+          const sc = kd < 1 ? 0.4 + kd * 0.8 : 1;          // 살짝 커졌다가
+          ctx.save();
+          ctx.translate(x, y); ctx.scale(sc, sc);
+          ctx.beginPath();
+          ctx.arc(0, 0, 12, 0, Math.PI * 2);
+          ctx.fillStyle = r ? "#3fd16b" : "#3a1a22";
+          ctx.fill();
+          ctx.strokeStyle = r ? "#fff" : "#ff5a4d";
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          ctx.textAlign = "center";
+          ctx.font = "bold 14px sans-serif";
+          ctx.fillStyle = r ? "#0b3d1a" : "#ff5a4d";
+          ctx.fillText(r ? "⚽" : "✕", 0, 5);
+          ctx.restore();
+        });
+      });
+
+      // 🏅 재미 시상식
+      const k3 = ease((e - 1.9) / 0.4);
+      const aw = awards();
+      if (k3 > 0 && aw.length) {
+        ctx.save(); ctx.globalAlpha = k3;
+        ctx.textAlign = "center";
+        ctx.font = "bold 15px sans-serif";
+        ctx.fillStyle = "#e8c547";
+        ctx.fillText(aw.slice(0, 2).join("     "), 480, 382 + (1 - k3) * 10);
+        if (aw[2]) ctx.fillText(aw[2], 480, 402 + (1 - k3) * 10);
+        ctx.restore();
+      }
+
+      // 버튼 (아래에서 쓱 올라옴)
+      const k4 = ease((e - 2.1) / 0.35);
+      if (k4 > 0) {
+        ctx.save(); ctx.globalAlpha = k4; ctx.translate(0, (1 - k4) * 30);
+        drawButton(OVER_BTN.again, t);
+        drawButton(OVER_BTN.title, t);
+        ctx.restore();
+      }
+    }
+
+    // ---------- 일시정지 메뉴 (Esc) ----------
+    let paused = false;
+    const PAUSE_BTN = {
+      resume:   { x: 380, y: 220, w: 200, h: 50, label: "계속하기", big: true },
+      controls: { x: 380, y: 284, w: 200, h: 44, label: "조작법" },
+      mute:     { x: 380, y: 340, w: 200, h: 44, label: "" },
+      title:    { x: 380, y: 396, w: 200, h: 44, label: "타이틀로" },
+    };
+    function drawPauseMenu(t) {
+      ctx.fillStyle = "rgba(5,8,25,0.78)";
+      ctx.fillRect(0, 0, 960, 540);
+      ctx.textAlign = "center";
+      ctx.font = "900 44px sans-serif";
+      outlined("일시정지", 480, 180, "#fff", 10);
+      PAUSE_BTN.mute.label = sfx.muted ? "소리 켜기 🔇" : "소리 끄기 🔊";
+      Object.values(PAUSE_BTN).forEach((bt) => drawButton(bt, t));
+    }
+
+    function goTitle() {
+      paused = false; showControls = false;
+      gameState = "title";
+      aiClear();
+      phase = "ready";
+      kicker.x = KICKER_START.R; kicker.y = KICKER_START.y; kicker.foot = "R";
+      keeper.x = 160; keeper.state = "stand";
+      kickerId = "P1"; kickerTeam = P1; keeperTeam = P2; buildControls();
+      effectPopup.P1 = null; effectPopup.P2 = null;
+      goalFlashUntil = 0;
+    }
+
+    // 창 밖 클릭/탭 전환하면: 눌린 키 초기화 + 자동 일시정지 (키 씹힘 방지)
+    window.addEventListener("blur", () => {
+      for (const k in held) held[k] = false;
+      if (gameState === "playing") paused = true;
+    });
+
+    // =============================================
+    //  🔊 효과음 (파일 없이 브라우저에서 직접 합성)
+    // =============================================
+    const sfx = (() => {
+      let ac = null;
+      const api = { muted: false };
+      const ctxA = () => {
+        if (!ac) { try { ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; } }
+        if (ac.state === "suspended") ac.resume();
+        return ac;
+      };
+      function tone(freq, dur, type = "sine", vol = 0.2, slideTo = null, delay = 0) {
+        if (api.muted) return;
+        const a = ctxA(); if (!a) return;
+        const t0 = a.currentTime + delay;
+        const o = a.createOscillator(), g = a.createGain();
+        o.type = type;
+        o.frequency.setValueAtTime(freq, t0);
+        if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
+        g.gain.setValueAtTime(vol, t0);
+        g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+        o.connect(g).connect(a.destination);
+        o.start(t0); o.stop(t0 + dur);
+      }
+      function noise(dur, vol = 0.2, filterFreq = 1000, delay = 0, attack = 0.01) {
+        if (api.muted) return;
+        const a = ctxA(); if (!a) return;
+        const t0 = a.currentTime + delay;
+        const buf = a.createBuffer(1, Math.floor(a.sampleRate * dur), a.sampleRate);
+        const d = buf.getChannelData(0);
+        for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+        const src = a.createBufferSource(); src.buffer = buf;
+        const f = a.createBiquadFilter(); f.type = "bandpass"; f.frequency.value = filterFreq;
+        const g = a.createGain();
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.exponentialRampToValueAtTime(vol, t0 + attack);
+        g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+        src.connect(f).connect(g).connect(a.destination);
+        src.start(t0);
+      }
+      api.unlock = () => ctxA();
+      api.click = () => tone(660, 0.06, "square", 0.08);
+      api.kick = () => { tone(140, 0.12, "sine", 0.5, 50); noise(0.08, 0.25, 2500); };
+      api.whoosh = () => noise(0.25, 0.12, 900, 0, 0.05);
+      api.whistle = () => { tone(2100, 0.18, "sine", 0.12); tone(2300, 0.18, "sine", 0.06); };
+      api.whistleEnd = () => { [0, 0.25, 0.5].forEach((d, i) => tone(2100, i === 2 ? 0.5 : 0.18, "sine", 0.12, null, d)); };
+      api.tick = () => tone(1000, 0.05, "square", 0.06);
+      api.cheer = () => { noise(1.6, 0.25, 800, 0, 0.25); noise(1.4, 0.15, 1800, 0.05, 0.3); };
+      api.goal = () => {
+        api.cheer();
+        noise(2.4, 0.3, 1200, 0.15, 0.35);                   // 함성이 한 번 더 크게 밀려옴
+        [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.4, "triangle", 0.14, null, i * 0.08));
+      };
+      api.heart = () => { tone(60, 0.12, "sine", 0.5, 40); tone(55, 0.12, "sine", 0.35, 38, 0.16); };
+      // 관중 웅성웅성 배경음 (계속 흐름)
+      let amb = null;
+      api.ambient = (level) => {
+        const a = ac;
+        if (!a) return;
+        if (!amb) {
+          const len = a.sampleRate * 3;
+          const buf = a.createBuffer(1, len, a.sampleRate);
+          const d = buf.getChannelData(0);
+          let v = 0;
+          for (let i = 0; i < len; i++) { v = v * 0.97 + (Math.random() * 2 - 1) * 0.03; d[i] = v * (0.7 + 0.3 * Math.sin(i / len * Math.PI * 6)); }
+          const src = a.createBufferSource(); src.buffer = buf; src.loop = true;
+          const f = a.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = 900;
+          const g = a.createGain(); g.gain.value = 0;
+          src.connect(f).connect(g).connect(a.destination);
+          src.start();
+          amb = g;
+        }
+        amb.gain.setTargetAtTime(api.muted ? 0 : level, a.currentTime, 0.3);
+      };
+      api.save = () => { tone(90, 0.2, "sine", 0.5, 40); noise(0.9, 0.15, 500, 0.05, 0.2); };
+      api.miss = () => { tone(500, 0.5, "triangle", 0.15, 150); noise(0.8, 0.12, 400, 0.1, 0.2); };
+      api.boing = () => tone(300, 0.25, "square", 0.08, 800);
+      return api;
+    })();
+
+    // =============================================
+    //  🤖 1인용: AI (CPU)
+    // =============================================
+    //  사람 = P1 (W/A/S/D + U I O / J K L), CPU = P2
+    //  CPU는 P2 키를 "가짜로 누르는" 방식으로 움직임 → 사람이랑 똑같은 규칙으로 플레이
+    let gameMode = "2p";                   // "1p" | "2p"
+    let aiLevel = "normal";
+    const AI_LEVELS = {
+      easy:   { name: "쉬움",   reaction: 0.42, accuracy: 0.35, earlyChance: 0.25, curveFooled: 0.6,
+                kickDelay: [3, 7],   stopChance: 0.05, tauntChance: 0.3,  pressureChance: 0.1,  adapt: false, aimTop: 0.15 },
+      normal: { name: "보통",   reaction: 0.26, accuracy: 0.42, earlyChance: 0.3,  curveFooled: 0.4,
+                kickDelay: [2, 6],   stopChance: 0.2,  tauntChance: 0.35, pressureChance: 0.25, adapt: true,  aimTop: 0.3 },
+      hard:   { name: "어려움", reaction: 0.17, accuracy: 0.55, earlyChance: 0.3,  curveFooled: 0.25,
+                kickDelay: [1.5, 5], stopChance: 0.35, tauntChance: 0.4,  pressureChance: 0.4,  adapt: true,  aimTop: 0.35 },
+    };
+    const isAI = (id) => gameMode === "1p" && id === "P2";
+    const rand = (a, b) => a + Math.random() * (b - a);
+    const pick = (weights) => {                 // { a: 0.5, b: 0.3 } → 확률대로 하나
+      let r = Math.random() * Object.values(weights).reduce((x, y) => x + y, 0);
+      for (const [k, w] of Object.entries(weights)) { if ((r -= w) <= 0) return k; }
+      return Object.keys(weights)[0];
+    };
+
+    // 사람 습관 기억 (보통/어려움 AI가 참고)
+    const humanStats = { side: { "-1": 1, "0": 1, "1": 1 }, early: 0, late: 0 };
+
+    // ----- 가짜 키 입력 -----
+    const aiDown = (code) => document.dispatchEvent(new KeyboardEvent("keydown", { code }));
+    const aiUp   = (code) => document.dispatchEvent(new KeyboardEvent("keyup", { code }));
+    const aiTap  = (code) => { aiDown(code); aiUp(code); };
+
+    // ----- 예약 실행 -----
+    let aiTasks = [];
+    const aiLater = (sec, fn) => aiTasks.push({ at: now + sec, fn });
+    function aiClear() {
+      aiTasks = [];
+      for (const code of Object.values(KEYSETS.P2).flat()) if (held[code]) aiUp(code);
+    }
+
+    let aiKeeperPlan = null;
+
+    // 라운드 시작할 때 계획 세우기
+    function aiPlanRound() {
+      aiClear();
+      aiKeeperPlan = null;
+      if (gameMode !== "1p") return;
+      const L = AI_LEVELS[aiLevel];
+      if (isAI(kickerId)) aiPlanKick(L);
+      else aiPlanKeep(L);
+    }
+
+    // ⚽ CPU 키커
+    function aiPlanKick(L) {
+      const k = CONTROLS.P1;
+      const delay = rand(...L.kickDelay);
+      if (Math.random() < L.tauntChance) aiLater(rand(0.3, Math.max(0.4, delay - 0.6)), () => phase === "ready" && aiTap(k.taunt));
+      if (Math.random() < 0.25)          aiLater(rand(0.2, Math.max(0.3, delay - 0.4)), () => phase === "ready" && aiTap(k.foot));
+
+      // 슛 종류: 사람 키퍼가 일찍 뛰는 편이면 칩슛↑, 끝까지 보는 편이면 일반슛↑
+      const w = { normal: 0.55, chip: 0.2, curve: 0.25 };
+      if (L.adapt) {
+        const tot = humanStats.early + humanStats.late;
+        if (tot >= 2) {
+          const earlyRate = humanStats.early / tot;
+          w.chip += earlyRate * 0.35;
+          w.normal += (1 - earlyRate) * 0.25;
+        }
+      }
+      const type = pick(w);
+      const h = pick({ 0: 0.4, 1: 0.2, 2: 0.4 });
+      const v = pick({ 0: L.aimTop, 1: 0.35, 2: 0.65 - L.aimTop });
+
+      aiLater(delay - 0.15, () => {           // 조준
+        if (phase !== "ready") return;
+        if (h === "0") aiTap(k.left);
+        if (h === "2") aiTap(k.right);
+        if (v === "0") aiTap(k.up);
+        if (v === "2") aiTap(k.down);
+      });
+      aiLater(delay, () => {                  // 슛!
+        if (phase !== "ready") return;
+        aiTap(type === "chip" ? k.chip : type === "curve" ? k.curve : k.shoot);
+      });
+      if (Math.random() < L.stopChance)       // 멈칫 페이크
+        aiLater(delay + rand(0.25, 0.7), () => phase === "runup" && aiTap(k.stop));
+    }
+
+    // 🧤 CPU 키퍼
+    function aiPlanKeep(L) {
+      const g = CONTROLS.P2;
+      // 미리 뛸지 (사람이 칩슛 많이 쓰면 덜 뛰고, 일반슛 많이 쓰면 더 뜀)
+      let early = L.earlyChance;
+      // 미리 뛸 방향: 어려움이면 사람이 자주 차는 쪽으로
+      const sideW = L.adapt ? { "-1": humanStats.side["-1"], "1": humanStats.side["1"] } : { "-1": 1, "1": 1 };
+      aiKeeperPlan = {
+        early: Math.random() < early,
+        dir: Number(pick(sideW)),
+        high: Math.random() < 0.35,
+        lead: rand(0.05, 0.3),               // 차기 몇 초 전에 뛸지
+        done: false,
+      };
+      if (Math.random() < L.pressureChance) aiLater(rand(1, 4), () => phase === "ready" && keeper.state === "stand" && aiTap(g.taunt));
+      // 골대 앞에서 살짝 왔다갔다
+      for (let i = 0; i < 3; i++) {
+        const at = rand(0.5, 8), d = Math.random() < 0.5 ? g.left : g.right, len = rand(0.1, 0.35);
+        aiLater(at, () => phase === "ready" && aiDown(d));
+        aiLater(at + len, () => aiUp(d));
+      }
+      aiLater(rand(0.5, 1), () => {           // 원래 자리(가운데)로 슬슬
+        if (phase !== "ready") return;
+      });
+    }
+
+    function aiDive(dir, high) {
+      const g = CONTROLS.P2;
+      const dk = dir < 0 ? g.left : g.right;
+      aiDown(dk);
+      if (high) aiDown(g.jump);
+      aiTap(g.dive);
+      aiLater(0.05, () => { aiUp(dk); aiUp(g.jump); });
+    }
+
+    // 매 프레임: 예약 실행 + "미리 뛰기" 타이밍 체크
+    function aiUpdate() {
+      if (gameMode !== "1p") return;
+      const due = aiTasks.filter((tk) => now >= tk.at);
+      aiTasks = aiTasks.filter((tk) => now < tk.at);
+      due.forEach((tk) => tk.fn());
+
+      const plan = aiKeeperPlan;
+      if (plan && plan.early && !plan.done && phase === "runup" && isAI(keeperId())) {
+        const spot = kickSpot();
+        const timeLeft = Math.hypot(spot.x - kicker.x, spot.y - kicker.y) / SPEED.runup + 0.12;
+        if (timeLeft <= plan.lead) {
+          plan.done = true;
+          aiDive(plan.dir, plan.high);
+        }
+      }
+    }
+
+    // 공이 떠난 순간 (launchBall에서 호출)
+    function aiOnLaunch() {
+      if (gameMode !== "1p") return;
+
+      // 사람 키커 습관 기록
+      if (!isAI(kickerId)) {
+        humanStats.side[aim.h - 1]++;
+      } else {
+        // 사람 키퍼가 미리 뛰었는지 기록
+        if (keeper.committedAt > 0 && keeper.committedAt < now) humanStats.early++;
+        else humanStats.late++;
+      }
+
+      if (!isAI(keeperId())) return;
+      const plan = aiKeeperPlan;
+      if (plan && plan.done) return;          // 이미 뛰었음
+      const L = AI_LEVELS[aiLevel];
+      const g = CONTROLS.P2;
+
+      let side = ball.to.x < 140 ? -1 : ball.to.x > 180 ? 1 : 0;
+      const high = ball.to.row === 0;
+      let delay = L.reaction + rand(-0.04, 0.06);
+
+      if (ball.curve && side !== 0 && Math.random() < L.curveFooled) {
+        side = -side;                         // 감아차기 처음 방향에 낚임
+        delay = Math.max(0.08, delay - 0.08);
+      } else if (Math.random() > L.accuracy && !ball.chip) {
+        side = side === 0 ? (Math.random() < 0.5 ? -1 : 1) : (Math.random() < 0.5 ? -side : 0); // 잘못 읽음
+      }
+      if (ball.chip) delay += 0.25;           // 칩슛은 느려서 여유있게 봄
+
+      aiLater(delay, () => {
+        if (phase !== "flight") return;
+        if (side === 0) {
+          if (high && !ball.chip) aiTap(g.dive);            // 방향 없이 = 점프
+          else { aiDown(g.block); aiLater(2.5, () => aiUp(g.block)); } // 가운데 버티기
+        } else {
+          aiDive(side, high);
+        }
+      });
+    }
+
+    // =============================================
+    //  🎬 타이틀 화면 (게임 시작 버튼)
+    // =============================================
+    let gameState = "title";               // "title" → "playing"
+    let showControls = false;              // 조작법 창
+    let mouse = { x: -1, y: -1 };
+    const BTN = {
+      p1:       { x: 250, y: 280, w: 220, h: 60, label: "1인용 (vs CPU)", big: true },
+      p2:       { x: 490, y: 280, w: 220, h: 60, label: "2인용", big: true },
+      diff:     { x: 330, y: 356, w: 300, h: 40, label: "" },
+      controls: { x: 380, y: 410, w: 200, h: 40, label: "조작법" },
+    };
+    const LEVEL_ORDER = ["easy", "normal", "hard"];
+    const inBtn = (bt, p) => p.x >= bt.x && p.x <= bt.x + bt.w && p.y >= bt.y && p.y <= bt.y + bt.h;
+
+    // 화면 크기가 줄어들어도 클릭 위치 맞게 변환
+    function canvasPoint(e) {
+      const r = canvas.getBoundingClientRect();
+      return { x: (e.clientX - r.left) * canvas.width / r.width, y: (e.clientY - r.top) * canvas.height / r.height };
+    }
+    canvas.addEventListener("mousemove", (e) => {
+      mouse = canvasPoint(e);
+      const hover = currentButtons().some((bt) => inBtn(bt, mouse));
+      canvas.style.cursor = hover ? "pointer" : "default";
+    });
+    function currentButtons() {
+      if (showControls) return [];
+      if (gameState === "title") return Object.values(BTN);
+      if (gameState === "over") return Object.values(OVER_BTN);
+      if (gameState === "playing" && paused) return Object.values(PAUSE_BTN);
+      return [];
+    }
+
+    canvas.addEventListener("click", (e) => {
+      sfx.unlock();
+      if (showControls) { showControls = false; return; }
+      const pt = canvasPoint(e);
+      const hit = currentButtons().find((bt) => inBtn(bt, pt));
+      if (!hit) return;
+      sfx.click();
+      pressedBtn = hit; pressT = now;
+      if (hit === BTN.p1) transition(() => startGame("1p"));
+      else if (hit === BTN.p2) transition(() => startGame("2p"));
+      else if (hit === BTN.diff) { aiLevel = LEVEL_ORDER[(LEVEL_ORDER.indexOf(aiLevel) + 1) % 3]; saveData.aiLevel = aiLevel; persist(); }
+      else if (hit === BTN.controls || hit === PAUSE_BTN.controls) showControls = true;
+      else if (hit === OVER_BTN.again) showAdThen(() => transition(() => startGame(gameMode)));
+      else if (hit === OVER_BTN.title || hit === PAUSE_BTN.title) transition(goTitle);
+      else if (hit === PAUSE_BTN.resume) paused = false;
+      else if (hit === PAUSE_BTN.mute) { sfx.muted = !sfx.muted; saveData.muted = sfx.muted; persist(); }
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.repeat) return;
+      sfx.unlock();
+      // ⚠️ H·M·P는 P1 키(J K L, U I O) 바로 옆이라 실수로 눌리기 쉬움
+      //    → 조작법은 ` 키 (숫자 1 왼쪽, P1·P2 둘 다랑 멀리 떨어짐)
+      //    → 소리는 Esc 일시정지 메뉴 안에서
+      const inGame = gameState === "playing";
+      if (e.code === "Backquote") { e.preventDefault(); showControls = !showControls; return; }
+      if (!inGame && e.code === "KeyM") { sfx.muted = !sfx.muted; saveData.muted = sfx.muted; persist(); return; }
+      if (showControls) { if (["Escape", "Enter", "Space"].includes(e.code)) showControls = false; return; }
+      if (gameState === "playing") {
+        if (e.code === "Escape") paused = !paused;                        // 일시정지
+        return;
+      }
+      if (gameState === "over") {
+        if (e.code === "Enter") showAdThen(() => transition(() => startGame(gameMode)));
+        if (e.code === "Escape") transition(goTitle);
+        return;
+      }
+      if (gameState === "title") {
+        if (e.code === "Digit1") transition(() => startGame("1p"));
+        if (e.code === "Digit2") transition(() => startGame("2p"));
+      }
+    });
+
+    function startGame(mode) {
+      gameMode = mode;
+      P2.name = mode === "1p" ? "CPU" : "P2";
+      for (const k in humanStats.side) humanStats.side[k] = 1;
+      humanStats.early = 0; humanStats.late = 0;
+      gameState = "playing";
+      paused = false; showControls = false;
+      matchOver = false; winnerId = null;
+      sfx.unlock();
+      canvas.style.cursor = "default";
+      score.P1 = 0; score.P2 = 0;
+      results.P1 = []; results.P2 = [];
+      resetStats();
+      kickerId = "P2";                    // resetRound 안에서 교대되면서 P1 키커로 시작
+      resetRound();
+      swapBannerText = "킥오프!";
+      swapBannerUntil = 0;                // 배너 대신 3·2·1 카운트다운
+      countdownEnd = now + COUNTDOWN;
+      shotClockEnd += COUNTDOWN;
+      for (const tk of aiTasks) tk.at += COUNTDOWN;
+      lastCount = -1;
+      caster.until = 0;
+      say("kickoff", 3);
+    }
+
+    // ---------- 3·2·1 킥오프 카운트다운 ----------
+    const COUNTDOWN = 3;
+    let countdownEnd = -9, lastCount = -1;
+    function drawCountdown() {
+      const rem = countdownEnd - now;
+      if (rem > 0) {
+        const n = Math.ceil(rem);
+        if (n !== lastCount) { lastCount = n; sfx.tick(); }
+        const k = n - rem;                                   // 0→1 (이 숫자가 뜬 뒤 흐른 시간)
+        const sc = k < 0.15 ? 1.6 - k / 0.15 * 0.6 : 1;
+        ctx.save();
+        ctx.globalAlpha = k > 0.75 ? (1 - k) / 0.25 : 1;
+        ctx.translate(480, 270); ctx.scale(sc, sc);
+        ptext(String(n), 0, -42, 12, "#ffffff", "center", 4);
+        ctx.restore();
+      } else if (-rem < 0.6) {
+        if (lastCount !== 0) { lastCount = 0; sfx.whistle(); }
+        const k = -rem / 0.6;
+        ctx.save();
+        ctx.globalAlpha = 1 - k * k;
+        ctx.translate(480, 270); ctx.scale(1 + k * 0.3, 1 + k * 0.3);
+        ptext("KICK OFF!", 0, -21, 6, "#e8c547", "center", 3);
+        ctx.restore();
+      }
+    }
+
+    // ---------- 화면 전환 (페이드) ----------
+    const fade = { a: 0, dir: 0, fn: null };
+    function transition(fn) {
+      if (fade.dir !== 0) return;                         // 전환 중엔 중복 실행 막기
+      fade.dir = 1; fade.fn = fn;
+    }
+    function updateFade(dt) {
+      if (fade.dir === 1) {
+        fade.a = Math.min(1, fade.a + dt / 0.22);
+        if (fade.a >= 1) { const f = fade.fn; fade.fn = null; fade.dir = -1; if (f) f(); }
+      } else if (fade.dir === -1) {
+        fade.a = Math.max(0, fade.a - dt / 0.3);
+        if (fade.a <= 0) fade.dir = 0;
+      }
+    }
+    function drawFade() {
+      if (fade.a <= 0) return;
+      ctx.fillStyle = `rgba(5,8,25,${fade.a})`;
+      ctx.fillRect(0, 0, 960, 540);
+    }
+
+    // 버튼: 둥근 모서리 + 입체 테두리 + 광택 / 마우스 올리면 살짝 뜨고, 누르면 쑥 들어감
+    let pressedBtn = null, pressT = -9;
+    function drawButton(bt, t) {
+      const hover = inBtn(bt, mouse);
+      const big = !!bt.big;
+      const pressed = pressedBtn === bt && now - pressT < 0.14;
+      const pulse = big && !hover ? Math.sin(t * 4) * 2 : 0;
+      const lift = pressed ? 3 : hover ? -2 : 0;
+      const x = bt.x - pulse, y = bt.y - pulse / 2 + lift, w = bt.w + pulse * 2, h = bt.h + pulse;
+      const depth = pressed ? 2 : 6;
+      // 아래 두께(입체)
+      rrPath(x, y + depth, w, h, 12);
+      ctx.fillStyle = big ? "#9c7a1c" : "#1a2042"; ctx.fill();
+      // 본체
+      const g = ctx.createLinearGradient(0, y, 0, y + h);
+      if (big) { g.addColorStop(0, hover ? "#fff0a0" : "#ffe27a"); g.addColorStop(1, hover ? "#f2c94a" : "#e0b43a"); }
+      else     { g.addColorStop(0, hover ? "#56649e" : "#47548a"); g.addColorStop(1, hover ? "#38447a" : "#2c3766"); }
+      rrPath(x, y, w, h, 12); ctx.fillStyle = g; ctx.fill();
+      ctx.strokeStyle = big ? "rgba(255,255,255,0.75)" : "rgba(200,215,255,0.5)"; ctx.lineWidth = 2; ctx.stroke();
+      // 광택
+      ctx.save(); rrPath(x + 3, y + 3, w - 6, h / 2 - 2, 9); ctx.clip();
+      ctx.fillStyle = "rgba(255,255,255,0.16)"; ctx.fillRect(x, y, w, h / 2); ctx.restore();
+      // 글씨 (살짝 그림자)
+      ctx.textAlign = "center";
+      ctx.font = `bold ${big ? 22 : 17}px sans-serif`;
+      ctx.fillStyle = big ? "rgba(120,80,0,0.35)" : "rgba(0,0,0,0.35)";
+      ctx.fillText(bt.label, x + w / 2, y + h / 2 + (big ? 10 : 8));
+      ctx.fillStyle = big ? "#1c2340" : "#ffffff";
+      ctx.fillText(bt.label, x + w / 2, y + h / 2 + (big ? 8 : 6));
+    }
+
+    // ---------- 타이틀 로고 (입체 + 빛 반사 지나감) ----------
+    const logoCanvas = document.createElement("canvas");
+    logoCanvas.width = 640; logoCanvas.height = 150;
+    let logoReady = false;
+    function buildLogo() {
+      const L = logoCanvas.getContext("2d");
+      L.clearRect(0, 0, 640, 150);
+      L.textAlign = "center";
+      L.font = "900 82px sans-serif";
+      L.lineJoin = "round";
+      for (let d = 8; d >= 1; d--) {                     // 아래로 쌓인 두께
+        L.strokeStyle = "#140c02"; L.lineWidth = 14; L.strokeText("철벽 키퍼", 320, 100 + d);
+        L.fillStyle = d > 4 ? "#7a5a10" : "#a8801c"; L.fillText("철벽 키퍼", 320, 100 + d);
+      }
+      L.strokeStyle = "#140c02"; L.lineWidth = 14; L.strokeText("철벽 키퍼", 320, 100);
+      const g = L.createLinearGradient(0, 30, 0, 105);
+      g.addColorStop(0, "#fff3b0"); g.addColorStop(0.5, "#f4cf4a"); g.addColorStop(1, "#e2a52a");
+      L.fillStyle = g; L.fillText("철벽 키퍼", 320, 100);
+      logoReady = true;
+    }
+    const shineCanvas = document.createElement("canvas");
+    shineCanvas.width = 640; shineCanvas.height = 150;
+    function drawLogo(cx, cy, t) {
+      if (!logoReady) buildLogo();
+      const S = shineCanvas.getContext("2d");
+      S.clearRect(0, 0, 640, 150);
+      S.drawImage(logoCanvas, 0, 0);
+      const sx = ((t * 260) % 1400) - 300;               // 빛이 왼쪽→오른쪽으로 쓱
+      S.globalCompositeOperation = "source-atop";
+      const g = S.createLinearGradient(sx - 60, 0, sx + 60, 150);
+      g.addColorStop(0, "rgba(255,255,255,0)"); g.addColorStop(0.5, "rgba(255,255,255,0.55)"); g.addColorStop(1, "rgba(255,255,255,0)");
+      S.fillStyle = g; S.fillRect(0, 0, 640, 150);
+      S.globalCompositeOperation = "source-over";
+      ctx.drawImage(shineCanvas, cx - 320, cy - 105);
+    }
+
+    function drawTitle(t) {
+      // 가운데는 살짝, 가장자리는 진하게 어둡게 (글씨가 잘 보이게)
+      const vg = ctx.createRadialGradient(480, 250, 120, 480, 270, 620);
+      vg.addColorStop(0, "rgba(5,8,25,0.45)"); vg.addColorStop(1, "rgba(5,8,25,0.85)");
+      ctx.fillStyle = vg;
+      ctx.fillRect(0, 0, 960, 540);
+
+      // 로고
+      ctx.textAlign = "center";
+      const bob = Math.round(Math.sin(t * 2) * 4);
+      drawLogo(480, 150 + bob, t);
+      ptext("PK CHAOS", 480, 172 + bob, 4, "#fff", "center", 3);
+      ctx.font = "bold 18px sans-serif";
+      ctx.fillStyle = "#a9c8ff";
+      ctx.fillText("⚽ 친구랑 키보드 하나로, 아니면 CPU랑 승부차기 🧤", 480, 240);
+
+      BTN.diff.label = `CPU 난이도:  ◀ ${AI_LEVELS[aiLevel].name} ▶`;
+      drawButton(BTN.p1, t);
+      drawButton(BTN.p2, t);
+      drawButton(BTN.diff, t);
+      drawButton(BTN.controls, t);
+
+      ctx.font = "bold 14px sans-serif";
+      ctx.fillStyle = Math.floor(t * 2) % 2 ? "#ffffff" : "#8892b8";
+      ctx.fillText(hasFocus ? "키보드 1 / 2 눌러도 시작 · ` 조작법" : "👆 화면을 한 번 클릭하면 키보드가 작동해요", 480, 476);
+      ctx.textAlign = "left";
+      ctx.font = "12px sans-serif";
+      ctx.fillStyle = "rgba(255,255,255,0.35)";
+      ctx.fillText("v1.1", 14, 528);
+      ctx.textAlign = "center";
+      if (saveData.win + saveData.loss > 0) {                 // 1인용 전적
+        ctx.font = "bold 14px sans-serif";
+        ctx.fillStyle = "#e8c547";
+        ctx.fillText(`vs CPU 전적  ${saveData.win}승 ${saveData.loss}패  ·  최고 연승 ${saveData.best}`, 480, 504);
+      }
+
+      if (showControls) drawControlsPanel();
+    }
+
+    // 조작법: 키보드 모양 그대로 6칸 그림으로
+    function drawControlsPanel() {
+      ctx.fillStyle = "rgba(5,8,25,0.92)";
+      ctx.fillRect(40, 30, 880, 480);
+      ctx.strokeStyle = "#e8c547";
+      ctx.lineWidth = 3;
+      ctx.strokeRect(40, 30, 880, 480);
+
+      ctx.textAlign = "center";
+      ctx.font = "bold 28px sans-serif";
+      ctx.fillStyle = "#e8c547";
+      ctx.fillText("조작법", 480, 74);
+      ctx.font = "bold 15px sans-serif";
+      ctx.fillStyle = "#ccc";
+      ctx.fillText("한 번 찰 때마다 공수 교대!  키 자리는 그대로, 역할만 바뀌어요", 480, 102);
+
+      // 6칸 카드
+      const card = (x, title, color, cells, dirText) => {
+        ctx.textAlign = "center";
+        ctx.font = "bold 22px sans-serif";
+        ctx.fillStyle = color;
+        ctx.fillText(title, x + 180, 148);
+        cells.forEach((name, i) => {
+          const cx = x + (i % 3) * 122, cy = 166 + Math.floor(i / 3) * 76;
+          ctx.fillStyle = "#1c2340";
+          ctx.fillRect(cx, cy, 112, 64);
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 2;
+          ctx.strokeRect(cx, cy, 112, 64);
+          ctx.font = "bold 18px sans-serif";
+          ctx.fillStyle = "#fff";
+          ctx.fillText(name, cx + 56, cy + 30);
+          ctx.font = "12px sans-serif";
+          ctx.fillStyle = "#8892b8";
+          ctx.fillText(`${"UIOJKL"[i]}  /  ${["Ins", "Home", "PgUp", "Del", "End", "PgDn"][i]}`, cx + 56, cy + 52);
+        });
+        ctx.font = "bold 15px sans-serif";
+        ctx.fillStyle = "#ddd";
+        ctx.fillText(dirText, x + 180, 340);
+      };
+      card(80,  "⚽ 키커", "#ffb3ab", ["칩슛", "감아차기", "도발", "슛", "멈칫", "주발 바꾸기"], "방향키 : 이동 + 조준 (톡톡)");
+      card(520, "🧤 키퍼", "#a9c8ff", ["슬라이딩", "대자 막기", "압박 도발", "다이빙", "페이크", "물구나무"], "방향키 : 이동 · 위 꾹 = 높이 다이빙 · 아래 꾹 = 버티기");
+
+      // 누가 어떤 키
+      ctx.font = "bold 16px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#ff8f85";
+      ctx.fillText("P1 :  W A S D  +  U I O / J K L", 300, 392);
+      ctx.fillStyle = "#8fb5ff";
+      ctx.fillText(gameMode === "1p" && gameState === "playing" ? "CPU : 자동 🤖" : "P2 :  방향키  +  Ins Home PgUp / Del End PgDn", 680, 392);
+
+      ctx.font = "14px sans-serif";
+      ctx.fillStyle = "#aaa";
+      ctx.fillText("다이빙 방향 = 다이빙 키 누를 때 잡고 있는 방향  ·  15초 안에 안 차면 자동 슛  ·  히든 기술도 있음 🤫", 480, 440);
+      ctx.font = "bold 14px sans-serif";
+      ctx.fillStyle = Math.floor(now * 2) % 2 ? "#fff" : "#8892b8";
+      ctx.fillText("` · Esc · 클릭으로 닫기", 480, 482);
+    }
+
+    // =============================================
+    //  🔁 매 프레임마다 다시 그리기
+    // =============================================
+    // =============================================
+    //  🔁 메인 루프 (고정 타임스텝)
+    // =============================================
+    //  now  = "게임 시간" (일시정지하면 멈추고, 슬로모션이면 느리게 흐름)
+    //  t    = 실제 시간 (관중·별 같은 배경 애니메이션용, 일시정지해도 살아있음)
+    let lastMs = null, acc = 0;
+    function loop(ms) {
+      const t = ms / 1000;
+      const realDt = lastMs === null ? 0 : Math.min(0.1, (ms - lastMs) / 1000);
+      lastMs = ms;
+
+      if (gameState === "playing" && !paused && !showControls) {
+        acc += realDt;
+        while (acc >= STEP) {
+          acc -= STEP;
+          if (hitStop > 0) { hitStop -= STEP; continue; }        // 히트스톱: 세상이 잠깐 멈춤
+          if (now < countdownEnd) { now += STEP; continue; }     // 3·2·1 동안은 대기
+          // 승부가 갈리는 킥이면 공이 골대 가까이 갔을 때 슬로모션
+          const p = phase === "flight" && ball.from ? (now - ball.t0) / ball.dur : 0;
+          timeScale = decisiveKick && phase === "flight" && p > 0.45 ? 0.35 : 1;
+          const dt = STEP * timeScale;
+          now += dt;
+          aiUpdate();
+          update(dt);
+          updateShotClock();
+        }
+      } else if (gameState !== "playing") {
+        now += realDt;                                         // 타이틀/결과 화면에선 그냥 흐름
+        updateParticles(realDt);
+      }
+      trauma = Math.max(0, trauma - realDt * 1.6);             // 흔들림은 실제 시간으로 서서히 줄어듦
+      updateFade(realDt);
+      sfx.ambient(gameState === "playing" && !paused ? 0.06 : 0.025);   // 관중 웅성웅성
+
+      // 1) 작은 도화지에 장면 그리기
+      drawSky(t);
+      floodlight(296);
+      drawTrees();
+      drawStand(t);
+      drawFence(t);
+      drawLightBeams();
+      drawBoards();
+      drawGrass();
+      drawGoal();
+      drawKeeper(t, keeperTeam);
+      drawBall();
+      drawProjectile();
+      drawTeleportFx(t);
+      // 키커는 골대 쪽으로 갈수록 작게 (원근감 → 공 차러 가도 골대가 안 가려짐)
+      {
+        const sc = kickerScale();
+        b.save();
+        b.translate(kicker.x, kicker.y);
+        b.scale(sc, sc);
+        b.translate(-kicker.x, -kicker.y);
+        drawKicker(t, kickerTeam);
+        b.restore();
+      }
+      drawHandshake(t);
+      drawParticles();
+
+      // 2) 3배로 키워서 큰 화면에 붙이기 (+ 화면 흔들림)
+      if (phase === "flight" && ball.crazy) trauma = Math.max(trauma, 0.45);   // 괴랄슛은 계속 덜덜
+      const shake = trauma * trauma * 14;                      // 제곱 → 약하면 살짝, 세면 확
+      const sx = Math.round((Math.random() * 2 - 1) * shake), sy = Math.round((Math.random() * 2 - 1) * shake);
+      ctx.fillStyle = "#0a0a14";
+      ctx.fillRect(0, 0, 960, 540);
+      ctx.drawImage(buf, sx, sy, W * SCALE, H * SCALE);
+      if (timeScale < 1 && gameState === "playing") {          // 슬로모션 중엔 화면 가장자리 어둡게
+        const g = ctx.createRadialGradient(480, 270, 200, 480, 270, 560);
+        g.addColorStop(0, "rgba(0,0,0,0)");
+        g.addColorStop(1, "rgba(0,0,0,0.55)");
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, 960, 540);
+      }
+
+      // 타이틀 화면이면 버튼만 올리고 끝
+      if (gameState === "title") {
+        drawTitle(t);
+        drawFade();
+        requestAnimationFrame(loop);
+        return;
+      }
+      if (gameState === "over") {
+        drawScoreboard();
+        drawGameOver(t);
+        drawCommentary();
+        drawFade();
+        requestAnimationFrame(loop);
+        return;
+      }
+
+      // 3) 글씨/UI 올리기
+      drawBoardText();
+      drawScoreboard();
+      drawTimer(t);
+      drawRoleTags();
+      drawEffectPopups();
+      drawResult();
+      drawSwapBanner();
+      drawCommentary();
+      drawHelp();
+      drawMuteIcon();
+      drawCountdown();
+      if (paused && !showControls) drawPauseMenu(t);
+      if (showControls) drawControlsPanel();
+      drawFade();
+
+      requestAnimationFrame(loop);
+    }
+
+    // 전체화면 버튼 (누른 뒤엔 키보드가 게임으로 가게 포커스 돌려줌)
+    document.getElementById("fs").addEventListener("click", (e) => {
+      e.currentTarget.blur();
+      try {
+        if (document.fullscreenElement) document.exitFullscreen();
+        else document.documentElement.requestFullscreen().catch(() => {});
+      } catch (err) {}
+    });
+
+    // 저장된 설정 불러오기
+    sfx.muted = !!saveData.muted;
+    if (AI_LEVELS[saveData.aiLevel]) aiLevel = saveData.aiLevel;
+
+    // 글씨체 불러온 다음 시작
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
