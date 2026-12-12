@@ -95,11 +95,11 @@ R("""      const shown = caster.text;
       ctx.globalAlpha = fade;""")
 # 🤖 CPU 강화: 키커가 톡 한 번(≈1m)만 조준해서 가운데로만 차던 문제 + 키퍼 방향 읽기 정확도 상향
 R("""      easy:   { name: "쉬움",   reaction: 0.42, accuracy: 0.35, earlyChance: 0.25, curveFooled: 0.6,""",
-  """      easy:   { name: "쉬움",   reaction: 0.3, accuracy: 0.45, earlyChance: 0.25, curveFooled: 0.55, aimWide: [0.45, 0.75], centerChance: 0.3,""")
+  """      easy:   { name: "쉬움",   reaction: 0.42, accuracy: 0.45, earlyChance: 0.25, curveFooled: 0.55, aimWide: [0.45, 0.75], centerChance: 0.3,""")
 R("""      normal: { name: "보통",   reaction: 0.26, accuracy: 0.42, earlyChance: 0.3,  curveFooled: 0.4,""",
-  """      normal: { name: "보통",   reaction: 0.13, accuracy: 0.66, earlyChance: 0.35, curveFooled: 0.35, aimWide: [0.6, 0.9], centerChance: 0.18,""")
+  """      normal: { name: "보통",   reaction: 0.26, accuracy: 0.66, earlyChance: 0.35, curveFooled: 0.35, aimWide: [0.6, 0.9], centerChance: 0.18,""")
 R("""      hard:   { name: "어려움", reaction: 0.17, accuracy: 0.55, earlyChance: 0.3,  curveFooled: 0.25,""",
-  """      hard:   { name: "어려움", reaction: 0.07, accuracy: 0.8, earlyChance: 0.4,  curveFooled: 0.2,  aimWide: [0.7, 0.97], centerChance: 0.12,""")
+  """      hard:   { name: "어려움", reaction: 0.17, accuracy: 0.8, earlyChance: 0.4,  curveFooled: 0.2,  aimWide: [0.7, 0.97], centerChance: 0.12,""")
 R("""      aiLater(delay - 0.15, () => {           // 조준
         if (phase !== "ready") return;
         if (h === "0") aiTap(k.left);

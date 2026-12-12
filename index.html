@@ -3121,11 +3121,11 @@
     let gameMode = "2p";                   // "1p" | "2p"
     let aiLevel = "normal";
     const AI_LEVELS = {
-      easy:   { name: "쉬움",   reaction: 0.3, accuracy: 0.45, earlyChance: 0.25, curveFooled: 0.55, aimWide: [0.45, 0.75], centerChance: 0.3,
+      easy:   { name: "쉬움",   reaction: 0.42, accuracy: 0.45, earlyChance: 0.25, curveFooled: 0.55, aimWide: [0.45, 0.75], centerChance: 0.3,
                 kickDelay: [3, 7],   stopChance: 0.05, tauntChance: 0.3,  pressureChance: 0.1,  adapt: false, aimTop: 0.15 },
-      normal: { name: "보통",   reaction: 0.13, accuracy: 0.66, earlyChance: 0.35, curveFooled: 0.35, aimWide: [0.6, 0.9], centerChance: 0.18,
+      normal: { name: "보통",   reaction: 0.26, accuracy: 0.66, earlyChance: 0.35, curveFooled: 0.35, aimWide: [0.6, 0.9], centerChance: 0.18,
                 kickDelay: [2, 6],   stopChance: 0.2,  tauntChance: 0.35, pressureChance: 0.25, adapt: true,  aimTop: 0.3 },
-      hard:   { name: "어려움", reaction: 0.07, accuracy: 0.8, earlyChance: 0.4,  curveFooled: 0.2,  aimWide: [0.7, 0.97], centerChance: 0.12,
+      hard:   { name: "어려움", reaction: 0.17, accuracy: 0.8, earlyChance: 0.4,  curveFooled: 0.2,  aimWide: [0.7, 0.97], centerChance: 0.12,
                 kickDelay: [1.5, 5], stopChance: 0.35, tauntChance: 0.4,  pressureChance: 0.4,  adapt: true,  aimTop: 0.35 },
     };
     const isAI = (id) => gameMode === "1p" && id === "P2";
