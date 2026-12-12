@@ -3121,11 +3121,11 @@
     let gameMode = "2p";                   // "1p" | "2p"
     let aiLevel = "normal";
     const AI_LEVELS = {
-      easy:   { name: "쉬움",   reaction: 0.42, accuracy: 0.35, earlyChance: 0.25, curveFooled: 0.6,
+      easy:   { name: "쉬움",   reaction: 0.3, accuracy: 0.45, earlyChance: 0.25, curveFooled: 0.55, aimWide: [0.45, 0.75], centerChance: 0.3,
                 kickDelay: [3, 7],   stopChance: 0.05, tauntChance: 0.3,  pressureChance: 0.1,  adapt: false, aimTop: 0.15 },
-      normal: { name: "보통",   reaction: 0.26, accuracy: 0.42, earlyChance: 0.3,  curveFooled: 0.4,
+      normal: { name: "보통",   reaction: 0.13, accuracy: 0.66, earlyChance: 0.35, curveFooled: 0.35, aimWide: [0.6, 0.9], centerChance: 0.18,
                 kickDelay: [2, 6],   stopChance: 0.2,  tauntChance: 0.35, pressureChance: 0.25, adapt: true,  aimTop: 0.3 },
-      hard:   { name: "어려움", reaction: 0.17, accuracy: 0.55, earlyChance: 0.3,  curveFooled: 0.25,
+      hard:   { name: "어려움", reaction: 0.07, accuracy: 0.8, earlyChance: 0.4,  curveFooled: 0.2,  aimWide: [0.7, 0.97], centerChance: 0.12,
                 kickDelay: [1.5, 5], stopChance: 0.35, tauntChance: 0.4,  pressureChance: 0.4,  adapt: true,  aimTop: 0.35 },
     };
     const isAI = (id) => gameMode === "1p" && id === "P2";
@@ -3185,12 +3185,13 @@
       const h = pick({ 0: 0.4, 1: 0.2, 2: 0.4 });
       const v = pick({ 0: L.aimTop, 1: 0.35, 2: 0.65 - L.aimTop });
 
-      aiLater(delay - 0.15, () => {           // 조준
+      // 조준: 골대 안 연속 좌표를 직접 고름 (톡 한 번은 1m 정도라 가운데로만 가던 문제)
+      const side = Math.random() < L.centerChance ? 0 : (h === "0" ? -1 : h === "2" ? 1 : (Math.random() < 0.5 ? -1 : 1));
+      const ax = side === 0 ? rand(-0.15, 0.15) : side * rand(...L.aimWide);
+      const ay = v === "0" ? rand(0.6, 0.95) : v === "1" ? rand(0.3, 0.6) : rand(0.0, 0.3);
+      aiLater(delay - 0.15, () => {
         if (phase !== "ready") return;
-        if (h === "0") aiTap(k.left);
-        if (h === "2") aiTap(k.right);
-        if (v === "0") aiTap(k.up);
-        if (v === "2") aiTap(k.down);
+        aim.ax = ax; aim.ay = ay; aim.pressT = now; syncAimCells();
       });
       aiLater(delay, () => {                  // 슛!
         if (phase !== "ready") return;
@@ -3281,7 +3282,7 @@
         side = -side;                         // 감아차기 처음 방향에 낚임
         delay = Math.max(0.08, delay - 0.08);
       } else if (Math.random() > L.accuracy && !ball.chip) {
-        side = side === 0 ? (Math.random() < 0.5 ? -1 : 1) : (Math.random() < 0.5 ? -side : 0); // 잘못 읽음
+        side = side === 0 ? (Math.random() < 0.5 ? -1 : 1) : (Math.random() < 0.75 ? -side : 0); // 잘못 읽음 (가운데 멈춤은 줄임)
       }
       if (ball.chip) delay += 0.25;           // 칩슛은 느려서 여유있게 봄
 

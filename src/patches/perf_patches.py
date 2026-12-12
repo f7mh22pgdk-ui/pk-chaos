@@ -93,3 +93,26 @@ R("""      const shown = caster.text;
       const fade = Math.min(1, (caster.until + 0.4 - now) / 0.4) * Math.max(0, Math.min(1, (now - caster.t0) / 0.15));
       ctx.save();
       ctx.globalAlpha = fade;""")
+# 🤖 CPU 강화: 키커가 톡 한 번(≈1m)만 조준해서 가운데로만 차던 문제 + 키퍼 방향 읽기 정확도 상향
+R("""      easy:   { name: "쉬움",   reaction: 0.42, accuracy: 0.35, earlyChance: 0.25, curveFooled: 0.6,""",
+  """      easy:   { name: "쉬움",   reaction: 0.3, accuracy: 0.45, earlyChance: 0.25, curveFooled: 0.55, aimWide: [0.45, 0.75], centerChance: 0.3,""")
+R("""      normal: { name: "보통",   reaction: 0.26, accuracy: 0.42, earlyChance: 0.3,  curveFooled: 0.4,""",
+  """      normal: { name: "보통",   reaction: 0.13, accuracy: 0.66, earlyChance: 0.35, curveFooled: 0.35, aimWide: [0.6, 0.9], centerChance: 0.18,""")
+R("""      hard:   { name: "어려움", reaction: 0.17, accuracy: 0.55, earlyChance: 0.3,  curveFooled: 0.25,""",
+  """      hard:   { name: "어려움", reaction: 0.07, accuracy: 0.8, earlyChance: 0.4,  curveFooled: 0.2,  aimWide: [0.7, 0.97], centerChance: 0.12,""")
+R("""      aiLater(delay - 0.15, () => {           // 조준
+        if (phase !== "ready") return;
+        if (h === "0") aiTap(k.left);
+        if (h === "2") aiTap(k.right);
+        if (v === "0") aiTap(k.up);
+        if (v === "2") aiTap(k.down);
+      });""", """      // 조준: 골대 안 연속 좌표를 직접 고름 (톡 한 번은 1m 정도라 가운데로만 가던 문제)
+      const side = Math.random() < L.centerChance ? 0 : (h === "0" ? -1 : h === "2" ? 1 : (Math.random() < 0.5 ? -1 : 1));
+      const ax = side === 0 ? rand(-0.15, 0.15) : side * rand(...L.aimWide);
+      const ay = v === "0" ? rand(0.6, 0.95) : v === "1" ? rand(0.3, 0.6) : rand(0.0, 0.3);
+      aiLater(delay - 0.15, () => {
+        if (phase !== "ready") return;
+        aim.ax = ax; aim.ay = ay; aim.pressT = now; syncAimCells();
+      });""")
+R("""        side = side === 0 ? (Math.random() < 0.5 ? -1 : 1) : (Math.random() < 0.5 ? -side : 0); // 잘못 읽음""",
+  """        side = side === 0 ? (Math.random() < 0.5 ? -1 : 1) : (Math.random() < 0.75 ? -side : 0); // 잘못 읽음 (가운데 멈춤은 줄임)""")
